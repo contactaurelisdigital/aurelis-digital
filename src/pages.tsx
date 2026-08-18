@@ -12,6 +12,7 @@ import { Work } from './components/Work';
 import { Footer } from './components/Footer';
 import { Navbar } from './components/Navbar';
 import { NavigationProvider, useNavigation } from './lib/navigation';
+import { AdminApp } from './admin/AdminApp';
 import { sectionPadding, sectionToneClass } from './lib/rhythm';
 import { brand, caseStudies, serviceHighlights, servicePages, socialItems } from './lib/site';
 import { useSeo } from './lib/seo';
@@ -178,11 +179,8 @@ function AboutPage() {
         </div>
 
         <div className="grid gap-8 md:grid-cols-3">
-          <AppLink
-            href="https://soham.aurelis-digital.com/"
-            target="_blank"
-            className={`${cardDarkLarge} people-card-hover group relative block`}
-          >
+
+          <div className={`${cardDarkLarge} people-card-hover`}>
             <div className="w-14 h-[2px] bg-primary rounded-full mb-8" />
 
             <h3 className="font-headline-lg text-3xl text-on-primary">
@@ -190,19 +188,14 @@ function AboutPage() {
             </h3>
 
             <p className="mt-3 font-label-mono text-[11px] uppercase tracking-[0.24em] text-on-tertiary-container">
-              Founder & CTO
+              Co-Founder
             </p>
 
             <p className="surface-copy mt-6">
               Drives AI innovation, intelligent automation, and emerging technologies,
               creating practical solutions that help businesses grow and scale.
             </p>
-
-            <div className="mt-6 flex items-center gap-2 font-label-mono text-[11px] uppercase tracking-[0.24em] text-on-tertiary-container transition-colors duration-300 group-hover:text-on-primary">
-              Visit Profile
-              <ArrowUpRightIcon className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1 group-hover:-translate-y-1" />
-            </div>
-          </AppLink>
+          </div>
           <AppLink
             href="https://aditya.aurelis-digital.com/"
             target="_blank"
@@ -687,12 +680,15 @@ function ContactPage() {
   );
 
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: '',
     email: '',
     company: '',
     projectType: '',
     message: '',
+    website: '', // honeypot — real visitors never see or fill this field
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -715,24 +711,44 @@ function ContactPage() {
     return nextErrors;
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const nextErrors = validate();
     setErrors(nextErrors);
+    setServerError(null);
 
     if (Object.keys(nextErrors).length > 0) {
       setSubmitted(false);
       return;
     }
 
-    setSubmitted(true);
-    setForm({
-      name: '',
-      email: '',
-      company: '',
-      projectType: '',
-      message: '',
-    });
+    setSubmitting(true);
+    try {
+      const response = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form),
+      });
+      const body = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        if (response.status === 429) {
+          setServerError(body?.error ?? 'You have sent several enquiries recently. Please email us directly instead.');
+        } else if (body?.details) {
+          setErrors(body.details);
+        } else {
+          setServerError(body?.error ?? 'Something went wrong. Please try again or email us directly.');
+        }
+        return;
+      }
+
+      setSubmitted(true);
+      setForm({ name: '', email: '', company: '', projectType: '', message: '', website: '' });
+    } catch {
+      setServerError('We could not reach the server. Please check your connection or email us directly.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -802,6 +818,21 @@ function ContactPage() {
                   </p>
                 </div>
               ) : null}
+              {serverError ? (
+                <div className="mb-8 rounded-[28px] border border-error/30 bg-error/10 p-6 text-on-primary">
+                  <p className="text-sm">{serverError}</p>
+                </div>
+              ) : null}
+              <input
+                type="text"
+                name="website"
+                value={form.website}
+                onChange={handleChange('website')}
+                tabIndex={-1}
+                autoComplete="off"
+                className="absolute h-0 w-0 opacity-0"
+                aria-hidden="true"
+              />
               <div className="grid gap-6 md:grid-cols-2">
                 <label className="grid gap-2">
                   <span className="font-label-mono text-[11px] uppercase tracking-[0.24em] text-on-tertiary-container">Name</span>
@@ -873,10 +904,16 @@ function ContactPage() {
               </label>
               <div className="mt-6 flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
                 <p className="max-w-2xl text-sm text-on-primary/70">
-                  {submitted ? 'The form passed validation and a success state is now showing.' : 'This form validates locally and shows a success state when the details are complete.'}
+                  {submitted
+                    ? 'Your enquiry has been recorded and our team has been notified.'
+                    : 'We respond to every enquiry personally, usually within one business day.'}
                 </p>
-                <button className="rounded-full bg-white px-8 py-4 font-label-mono text-[11px] uppercase tracking-[0.24em] text-primary" type="submit">
-                  Send enquiry
+                <button
+                  className="rounded-full bg-white px-8 py-4 font-label-mono text-[11px] uppercase tracking-[0.24em] text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  type="submit"
+                  disabled={submitting}
+                >
+                  {submitting ? 'Sending…' : 'Send enquiry'}
                 </button>
               </div>
             </form>
@@ -1364,12 +1401,27 @@ function RoutedApp() {
   );
 }
 
-export function AppPages() {
+function AppShell() {
+  const { pathname } = useNavigation();
+  const isAdmin = pathname === '/admin' || pathname.startsWith('/admin/');
+
+  if (isAdmin) {
+    return <AdminApp />;
+  }
+
   return (
-    <NavigationProvider>
+    <>
       <Navbar />
       <RoutedApp />
       <Footer />
+    </>
+  );
+}
+
+export function AppPages() {
+  return (
+    <NavigationProvider>
+      <AppShell />
     </NavigationProvider>
   );
 }

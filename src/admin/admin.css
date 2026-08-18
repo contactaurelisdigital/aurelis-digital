@@ -1,0 +1,542 @@
+/*
+  Aurelis OS design system. Deliberately separate from the public site's
+  marketing surfaces (index.css) — same brand navy (#0d1b35) and mono accent
+  (JetBrains Mono) but its own type system (Plus Jakarta Sans / Inter) tuned
+  for data density instead of storytelling. Only ever imported by AdminApp.
+*/
+
+/*
+  Variables live on :root, not `.os` — modals render through a React portal
+  straight onto <body> (see ui.tsx Modal), which puts them outside `.os` in
+  the DOM tree even though they're logically nested in the React tree. CSS
+  custom property inheritance follows the DOM, not React, so anything
+  scoped to `.os` alone would leave every var(--os-*) inside a portaled
+  modal silently unresolved (each falls back to its own initial value —
+  border-color to `currentcolor`, background to `transparent` — with no
+  error, just a control that looks unstyled).
+*/
+:root {
+  --os-navy: #0d1b35;
+  --os-navy-soft: #16294d;
+  --os-ink: #101828;
+  --os-muted: #5b6478;
+  --os-faint: #8993a4;
+  --os-bg: #f6f7f9;
+  --os-surface: #ffffff;
+  /* Soft dividers (table rows, timeline rails) stay faint on purpose.
+     --os-border is the "this is a distinct control" border and needs to
+     read clearly on a white card — the old #e4e7ec was nearly invisible. */
+  --os-border: #d6dae2;
+  --os-border-soft: #edeff2;
+  --os-border-strong: #b9c0cc;
+  --os-fill: #f6f7f9;
+  --os-accent: #2c41e6;
+  --os-accent-soft: #eef0ff;
+  --os-good: #12805c;
+  --os-good-soft: #e6f6ef;
+  --os-warn: #a15c00;
+  --os-warn-soft: #fdf1dc;
+  --os-bad: #ba1a1a;
+  --os-bad-soft: #fde9e9;
+  --os-radius: 14px;
+  --os-radius-lg: 20px;
+  --os-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --os-focus-ring: 0 0 0 3px rgba(44, 65, 230, 0.14);
+}
+
+.os {
+  min-height: 100vh;
+  background: var(--os-bg);
+  color: var(--os-ink);
+  font-family: 'Inter', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.os input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--os-navy);
+  cursor: pointer;
+}
+
+.os-heading {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  letter-spacing: -0.015em;
+}
+
+.os-mono {
+  font-family: 'JetBrains Mono', monospace;
+  letter-spacing: 0.04em;
+}
+
+.os-shell {
+  display: grid;
+  grid-template-columns: 264px 1fr;
+  min-height: 100vh;
+}
+
+@media (max-width: 900px) {
+  .os-shell {
+    grid-template-columns: 1fr;
+  }
+}
+
+.os-sidebar {
+  background: var(--os-navy);
+  color: rgba(255, 255, 255, 0.86);
+  display: flex;
+  flex-direction: column;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+}
+
+@media (max-width: 900px) {
+  .os-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: 264px;
+    z-index: 50;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+  .os-sidebar.is-open {
+    transform: translateX(0);
+  }
+}
+
+.os-sidebar-group-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.32);
+  padding: 22px 20px 8px;
+}
+
+.os-nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 1px 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 450;
+  letter-spacing: -0.005em;
+  color: rgba(255, 255, 255, 0.66);
+  text-decoration: none;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.os-nav-link:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+
+.os-nav-link.is-active {
+  background: rgba(255, 255, 255, 0.11);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* A short brand-accent rail on the active item — the one place the sidebar
+   picks up the logo's violet, so "where am I" reads instantly without
+   adding another filled block of colour. */
+.os-nav-link.is-active::before {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #4b5fff, #8b5cf6);
+}
+
+.os-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 68px;
+  padding: 0 28px;
+  background: rgba(246, 247, 249, 0.86);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--os-border);
+}
+
+@media (max-width: 900px) {
+  .os-topbar {
+    height: 60px;
+    padding: 0 16px;
+    gap: 10px;
+  }
+}
+
+.os-main {
+  padding: 32px 28px 80px;
+  max-width: 1400px;
+}
+
+@media (max-width: 900px) {
+  .os-main {
+    padding: 20px 16px 64px;
+  }
+}
+
+.os-card {
+  background: var(--os-surface);
+  border: 1px solid var(--os-border);
+  border-radius: var(--os-radius);
+  box-shadow: var(--os-shadow);
+}
+
+.os-card-pad {
+  padding: 20px 22px;
+}
+
+.os-stat {
+  background: var(--os-surface);
+  border: 1px solid var(--os-border);
+  border-radius: var(--os-radius);
+  padding: 18px 20px;
+  box-shadow: var(--os-shadow);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+/* Stat tiles are frequently wrapped in a <button> for drill-through; lift
+   only on those so static tiles don't imply interactivity they don't have. */
+button:hover > .os-stat {
+  border-color: var(--os-border-strong);
+  box-shadow: 0 2px 4px rgba(16, 24, 40, 0.05), 0 4px 12px -4px rgba(16, 24, 40, 0.1);
+}
+
+.os-stat-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--os-faint);
+}
+
+.os-stat-value {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  /* Tabular figures keep columns of numbers optically aligned as values change. */
+  font-variant-numeric: tabular-nums;
+  color: var(--os-ink);
+  margin-top: 6px;
+}
+
+.os-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.os-table th {
+  text-align: left;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--os-faint);
+  font-weight: 500;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--os-border);
+  white-space: nowrap;
+}
+
+.os-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--os-border-soft);
+  vertical-align: middle;
+}
+
+.os-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.os-table tbody tr {
+  transition: background 0.12s ease;
+}
+
+.os-table tbody tr.is-clickable {
+  cursor: pointer;
+}
+
+.os-table tbody tr.is-clickable:hover {
+  background: #fafbfc;
+}
+
+.os-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 3.5px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.os-badge-neutral { background: #eef0f3; color: var(--os-muted); }
+.os-badge-accent { background: var(--os-accent-soft); color: var(--os-accent); }
+.os-badge-good { background: var(--os-good-soft); color: var(--os-good); }
+.os-badge-warn { background: var(--os-warn-soft); color: var(--os-warn); }
+.os-badge-bad { background: var(--os-bad-soft); color: var(--os-bad); }
+
+.os-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  white-space: nowrap;
+}
+
+.os-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--os-focus-ring);
+}
+
+.os-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.os-btn-primary {
+  background: var(--os-navy);
+  color: #fff;
+}
+.os-btn-primary:hover:not(:disabled) { background: var(--os-navy-soft); }
+
+.os-btn-secondary {
+  background: #fff;
+  border-color: var(--os-border);
+  color: var(--os-ink);
+  box-shadow: var(--os-shadow);
+}
+.os-btn-secondary:hover:not(:disabled) { background: #fafbfc; border-color: var(--os-border-strong); }
+
+.os-btn-ghost {
+  background: transparent;
+  color: var(--os-muted);
+  border-color: var(--os-border);
+}
+.os-btn-ghost:hover:not(:disabled) { background: #f0f1f4; color: var(--os-ink); border-color: var(--os-border-strong); }
+
+.os-btn-danger {
+  background: var(--os-bad-soft);
+  color: var(--os-bad);
+}
+.os-btn-danger:hover:not(:disabled) { background: #fbdcdc; }
+
+.os-btn-sm { padding: 6px 12px; font-size: 12.5px; border-radius: 8px; }
+
+.os-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.os-label {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--os-muted);
+}
+
+/*
+  !important below is deliberate: Tailwind's preflight reset carries a
+  same-specificity rule targeting bare <input>/<textarea> elements
+  (border/background reset) that otherwise wins the cascade tie against a
+  single class selector. These are leaf-level form primitives we fully own,
+  so forcing the win here is the correct, contained fix rather than fighting
+  specificity across the whole app.
+*/
+.os-input,
+.os-select,
+.os-textarea {
+  /* Some engines paint native OS widget chrome for text inputs/textareas
+     (border + background) that sits on top of author styles unless
+     appearance is explicitly reset — this is what was making border-color
+     and background-color silently no-op even under !important. */
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: 'Inter', sans-serif;
+  font-size: 13.5px;
+  padding: 10px 12px;
+  border-radius: 9px !important;
+  border: 1.5px solid var(--os-border) !important;
+  /* A filled background is what makes an empty field read as "a box you
+     can click into" rather than invisible whitespace on a white card. */
+  background: var(--os-fill) !important;
+  color: var(--os-ink);
+  outline: none;
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.os-input::placeholder,
+.os-textarea::placeholder {
+  color: var(--os-faint);
+}
+
+.os-input:hover:not(:disabled):not(:focus),
+.os-select:hover:not(:disabled):not(:focus),
+.os-textarea:hover:not(:disabled):not(:focus) {
+  border-color: var(--os-border-strong) !important;
+}
+
+.os-input:focus,
+.os-select:focus,
+.os-textarea:focus {
+  border-color: var(--os-navy) !important;
+  background: #fff !important;
+  box-shadow: var(--os-focus-ring);
+}
+
+.os-input:disabled,
+.os-select:disabled,
+.os-textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.os-select {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235b6478' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 34px;
+}
+
+.os-textarea {
+  min-height: 90px;
+  resize: vertical;
+}
+
+.os-error {
+  font-size: 12px;
+  color: var(--os-bad);
+  font-weight: 500;
+}
+
+.os-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(13, 20, 38, 0.42);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 6vh 16px;
+  z-index: 100;
+  overflow-y: auto;
+}
+
+.os-modal {
+  background: #fff;
+  border-radius: var(--os-radius-lg);
+  width: 100%;
+  max-width: 640px;
+  box-shadow: 0 24px 70px -20px rgba(13, 27, 53, 0.35);
+}
+
+.os-empty {
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--os-faint);
+  font-size: 13.5px;
+}
+
+.os-pill-tabs {
+  display: inline-flex;
+  gap: 2px;
+  background: #eef0f3;
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.os-pill-tab {
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: 8px;
+  color: var(--os-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.os-pill-tab.is-active {
+  background: #fff;
+  color: var(--os-ink);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
+}
+
+.os-timeline-item {
+  position: relative;
+  padding-left: 20px;
+  padding-bottom: 18px;
+  border-left: 1.5px solid var(--os-border);
+  margin-left: 5px;
+}
+
+.os-timeline-item::before {
+  content: '';
+  position: absolute;
+  left: -5.5px;
+  top: 3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--os-navy);
+}
+
+.os-timeline-item:last-child {
+  border-left-color: transparent;
+  padding-bottom: 0;
+}
+
+.os-kanban {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 280px;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 12px;
+}
+
+.os-kanban-col {
+  background: #eef0f3;
+  border-radius: var(--os-radius);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 140px;
+}
+
+.os-scrollbar::-webkit-scrollbar { height: 8px; width: 8px; }
+.os-scrollbar::-webkit-scrollbar-thumb { background: #d7dae0; border-radius: 999px; }

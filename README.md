@@ -19,3 +19,20 @@ View your app in AI Studio: https://ai.studio/apps/aadc9a01-edba-4479-8175-48682
 3. Run the app:
    `npm run dev`
 # aurelis-digital
+
+---
+
+## Aurelis OS — internal CRM / operations system
+
+The same codebase also serves **Aurelis OS**, a role-based internal CRM at `/admin`, backed by an Express + SQLite API. Business data always starts at zero — there is no demo data. See [`AURELIS_OS.md`](AURELIS_OS.md) for architecture, roles/permissions, environment variables, and deployment notes.
+
+Quick start:
+
+```bash
+cp .env.example .env.local   # fill in AUTH_SECRET at minimum
+npm install
+npm run db:migrate           # creates schema + bootstraps the 5 required accounts
+npm run dev                  # runs Vite (5173) and the API (4000) together
+```
+
+Open `http://localhost:5173/admin` and sign in with `aditya kale` / `aditya@aurelis` (CEO) — see [`.env.example`](.env.example) for the other four bootstrap accounts (a second CEO, Sales, Knowledge, Technical). Change every password after first login.
