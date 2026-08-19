@@ -1,0 +1,65 @@
+# Aurelis OS on Render — one web service serving both the public site and the
+# API, with the SQLite file on a mounted disk.
+#
+# The disk is the reason this service can't run on Render's free plan: free
+# instances have ephemeral storage, so the database would be wiped on every
+# deploy and restart. `plan: starter` is the cheapest tier that supports one.
+
+services:
+  - type: web
+    name: aurelis-os
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+
+    disk:
+      name: aurelis-data
+      mountPath: /var/data
+      sizeGB: 1
+
+    envVars:
+      # Must point inside the mounted disk above, or data is lost on redeploy.
+      - key: DATABASE_URL
+        value: file:/var/data/aurelis.db
+      - key: NODE_VERSION
+        value: "20"
+      # Render terminates TLS at its proxy, so client IPs arrive via
+      # X-Forwarded-For; rate limiting and audit logs need this to read them.
+      - key: TRUST_PROXY
+        value: "true"
+      - key: SESSION_TTL_HOURS
+        value: "12"
+      # Generated once by Render and kept across deploys. Changing it would
+      # invalidate every active session.
+      - key: AUTH_SECRET
+        generateValue: true
+
+      # Set in the Render dashboard, not here — these seed the initial accounts
+      # on first boot against an empty database, and must never be committed.
+      - key: APP_URL
+        sync: false
+      - key: SEED_CEO1_LOGIN
+        sync: false
+      - key: SEED_CEO1_PASSWORD
+        sync: false
+      - key: SEED_CEO2_LOGIN
+        sync: false
+      - key: SEED_CEO2_PASSWORD
+        sync: false
+      - key: SEED_SALES_PASSWORD
+        sync: false
+      - key: SEED_KNOWLEDGE_PASSWORD
+        sync: false
+      - key: SEED_TECHNICAL_PASSWORD
+        sync: false
+      # Optional — contact-form notification emails. Leads still save without
+      # these; the email is logged to the server console instead.
+      - key: EMAIL_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: ADMIN_NOTIFICATION_EMAIL
+        sync: false
