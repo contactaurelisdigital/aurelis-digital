@@ -18,6 +18,9 @@ setInterval(
 ).unref();
 
 const app = createApp();
-app.listen(env.port, () => {
-  console.info(`[aurelis-os] listening on http://localhost:${env.port} (${env.NODE_ENV})`);
+// Binding the host explicitly matters on Render and similar platforms: they
+// reach the container over a private network, so a localhost-only bind would
+// make the service look permanently unhealthy.
+app.listen(env.port, env.host, () => {
+  console.info(`[aurelis-os] listening on ${env.host}:${env.port} (${env.NODE_ENV})`);
 });

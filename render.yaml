@@ -1,17 +1,21 @@
-# Aurelis OS on Render — one web service serving both the public site and the
-# API, with the SQLite file on a mounted disk.
+# Aurelis OS — backend only.
 #
-# The disk is the reason this service can't run on Render's free plan: free
-# instances have ephemeral storage, so the database would be wiped on every
-# deploy and restart. `plan: starter` is the cheapest tier that supports one.
+# The frontend stays on Cloudflare Pages, so this service runs the Express API
+# alone: no `npm run build`, and SERVE_STATIC=false so the SPA fallback never
+# mounts. Everything else (SQLite, auth, CSRF, SSE, the follow-up scheduler)
+# runs exactly as it does locally.
+#
+# The disk is required, not optional: Render's free instances use ephemeral
+# storage, so the SQLite file would be wiped on every deploy and restart.
+# `plan: starter` is the cheapest tier that supports one.
 
 services:
   - type: web
-    name: aurelis-os
+    name: aurelis-os-api
     runtime: node
     plan: starter
     region: singapore
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /api/health
 
@@ -26,21 +30,34 @@ services:
         value: file:/var/data/aurelis.db
       - key: NODE_VERSION
         value: "20"
+      # API-only: there is no dist/ in this service.
+      - key: SERVE_STATIC
+        value: "false"
       # Render terminates TLS at its proxy, so client IPs arrive via
       # X-Forwarded-For; rate limiting and audit logs need this to read them.
       - key: TRUST_PROXY
         value: "true"
       - key: SESSION_TTL_HOURS
         value: "12"
-      # Generated once by Render and kept across deploys. Changing it would
-      # invalidate every active session.
+      # Generated once by Render and held stable across deploys. Rotating it
+      # would invalidate every active session.
       - key: AUTH_SECRET
         generateValue: true
 
-      # Set in the Render dashboard, not here — these seed the initial accounts
-      # on first boot against an empty database, and must never be committed.
+      # Set in the Render dashboard — never committed.
+      #
+      # CORS_ORIGINS: comma-separated origins allowed to call this API, i.e.
+      # the Cloudflare site. Setting it also switches the session and CSRF
+      # cookies to SameSite=None; Secure, which cross-origin auth requires.
+      # Leave it unset only if Cloudflare proxies /api/* to this service, in
+      # which case requests are same-origin and no CORS is involved.
+      - key: CORS_ORIGINS
+        sync: false
       - key: APP_URL
         sync: false
+
+      # Seed the initial accounts on first boot against an empty database.
+      # These apply once; later changes go through Team → Manage.
       - key: SEED_CEO1_LOGIN
         sync: false
       - key: SEED_CEO1_PASSWORD
@@ -55,8 +72,9 @@ services:
         sync: false
       - key: SEED_TECHNICAL_PASSWORD
         sync: false
-      # Optional — contact-form notification emails. Leads still save without
-      # these; the email is logged to the server console instead.
+
+      # Optional — contact-form notification email. Leads still persist without
+      # these; the message is logged to the server console instead.
       - key: EMAIL_API_KEY
         sync: false
       - key: EMAIL_FROM

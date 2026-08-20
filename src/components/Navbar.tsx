@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AppLink } from './AppLink';
 import { BrandMark } from './BrandMark';
+import GlassSurface from './GlassSurface';
 import { brand, navigationItems } from '../lib/site';
 import { useNavigation } from '../lib/navigation';
 import { getSurfaceTone, type SurfaceTone } from '../lib/surface';
@@ -117,17 +118,17 @@ export function Navbar() {
   // Mobile: the bar is always near-solid so the logo, menu button, and text stay
   // fully legible over hero video, imagery, and dark sections alike.
   const navbarMobileClass = barIsDark
-    ? 'max-lg:border-white/12 max-lg:bg-[#0d1b35]/96 max-lg:text-on-primary max-lg:shadow-[0_16px_44px_-20px_rgba(3,8,20,0.65)] max-lg:backdrop-blur-[20px]'
-    : 'max-lg:border-[#0d1b35]/10 max-lg:bg-white/96 max-lg:text-primary max-lg:shadow-[0_16px_44px_-20px_rgba(13,27,53,0.3)] max-lg:backdrop-blur-[20px]';
+    ? 'max-lg:border-white/12 max-lg:text-on-primary max-lg:shadow-[0_16px_44px_-20px_rgba(3,8,20,0.65)]'
+    : 'max-lg:border-[#0d1b35]/10 max-lg:text-primary max-lg:shadow-[0_16px_44px_-20px_rgba(13,27,53,0.3)]';
 
-  // Desktop (lg+): unchanged — transparent until scrolled, then the original glass bar.
+  // Desktop (lg+): unchanged — transparent until scrolled, then the glass bar.
   const navbarDesktopClass = scrolled
     ? isDarkSurface
-      ? 'lg:border-white/10 lg:bg-primary-container/75 lg:text-on-primary lg:shadow-[0_24px_80px_-28px_rgba(3,8,20,0.28)] lg:backdrop-blur-[24px]'
-      : 'lg:border-white/24 lg:bg-white/72 lg:text-primary lg:shadow-[0_24px_80px_-28px_rgba(13,27,53,0.18)] lg:backdrop-blur-[24px]'
+      ? 'lg:border-white/10 lg:text-on-primary lg:shadow-[0_24px_80px_-28px_rgba(3,8,20,0.28)]'
+      : 'lg:border-white/24 lg:text-primary lg:shadow-[0_24px_80px_-28px_rgba(13,27,53,0.18)]'
     : isDarkSurface
-      ? 'lg:border-white/12 lg:bg-transparent lg:text-on-primary lg:shadow-none lg:backdrop-blur-0'
-      : 'lg:border-transparent lg:bg-transparent lg:text-primary lg:shadow-none lg:backdrop-blur-0';
+      ? 'lg:border-white/12 lg:text-on-primary lg:shadow-none'
+      : 'lg:border-transparent lg:text-primary lg:shadow-none';
 
   const navbarClass = `${navbarMobileClass} ${navbarDesktopClass}`;
 
@@ -146,10 +147,38 @@ export function Navbar() {
     <>
       <nav
         ref={navRef}
-        className={`fixed top-4 left-1/2 z-50 w-[calc(100%-20px)] max-w-[1440px] -translate-x-1/2 rounded-full border px-5 py-4 transition-[background-color,border-color,color,box-shadow,transform,backdrop-filter] duration-500 md:px-8 ${navbarClass}`}
-        style={{ transformOrigin: 'center top', willChange: 'background-color, border-color, color, box-shadow, backdrop-filter' }}
+        className={`fixed top-4 left-1/2 z-50 w-[calc(100%-20px)] max-w-[1440px] -translate-x-1/2 overflow-hidden rounded-full border px-5 py-4 transition-[border-color,color,box-shadow,transform] duration-500 md:px-8 ${navbarClass}`}
+        style={{ transformOrigin: 'center top', willChange: 'border-color, color, box-shadow' }}
       >
-        <div className="flex items-center justify-between gap-4">
+        {/* Glass background layers — mobile is always near-solid glass, desktop fades
+            in only once scrolled, matching the previous flat-color treatment. */}
+        <div className="pointer-events-none absolute inset-0 z-0 lg:hidden">
+          <GlassSurface
+            width="100%"
+            height="100%"
+            borderRadius={999}
+            backgroundOpacity={0.85}
+            blur={14}
+            distortionScale={-120}
+            style={{ background: barIsDark ? 'rgba(13,27,53,0.9)' : 'rgba(255,255,255,0.9)' }}
+          />
+        </div>
+        <div
+          className="pointer-events-none absolute inset-0 z-0 hidden transition-opacity duration-500 lg:block"
+          style={{ opacity: scrolled ? 1 : 0 }}
+        >
+          <GlassSurface
+            width="100%"
+            height="100%"
+            borderRadius={999}
+            backgroundOpacity={0.6}
+            blur={11}
+            distortionScale={-150}
+            style={{ background: isDarkSurface ? 'rgba(13,27,53,0.55)' : 'rgba(255,255,255,0.55)' }}
+          />
+        </div>
+
+        <div className="relative z-10 flex items-center justify-between gap-4">
           {/* Logo swaps to the light mark only on mobile while the curtain is open. */}
           <AppLink href="/" className="shrink-0">
             <span className="lg:hidden">

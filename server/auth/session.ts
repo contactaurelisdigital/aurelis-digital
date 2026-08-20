@@ -43,10 +43,16 @@ export function createSession(userId: number, req: Request, res: Response): stri
     `INSERT INTO sessions (id, user_id, expires_at, user_agent, ip) VALUES (?, ?, ?, ?, ?)`,
   ).run(hashToken(token), userId, expiresAt, req.get('user-agent') ?? null, clientIp(req));
 
+  // A cross-origin frontend (site on Cloudflare, API on Render) only gets its
+  // cookies back when they are SameSite=None, and browsers reject that without
+  // Secure. Same-origin deployments keep the stricter Lax default.
+  const sameSite = env.crossSiteCookies ? ('none' as const) : ('lax' as const);
+  const secure = env.crossSiteCookies || env.isProduction;
+
   res.cookie(env.cookieName, token, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: env.isProduction,
+    sameSite,
+    secure,
     path: '/',
     maxAge: env.sessionTtlHours * 3600 * 1000,
   });
@@ -55,8 +61,8 @@ export function createSession(userId: number, req: Request, res: Response): stri
   const csrf = crypto.randomBytes(24).toString('base64url');
   res.cookie(CSRF_COOKIE, csrf, {
     httpOnly: false,
-    sameSite: 'lax',
-    secure: env.isProduction,
+    sameSite,
+    secure,
     path: '/',
     maxAge: env.sessionTtlHours * 3600 * 1000,
   });

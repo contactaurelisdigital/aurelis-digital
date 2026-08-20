@@ -97,6 +97,21 @@ function databaseFile(): string {
   return path.isAbsolute(filePath) ? filePath : path.join(cwd, filePath);
 }
 
+/**
+ * Origins allowed to call the API from a browser, as a comma-separated list.
+ *
+ * Only needed when the frontend is served from a different origin than the API
+ * (e.g. the site on Cloudflare Pages, the API on Render). Leave unset when both
+ * are behind one origin — same-origin needs no CORS, and the stricter
+ * SameSite=Lax cookies below stay in force.
+ */
+function corsOrigins(): string[] {
+  return (process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+}
+
 export const env = {
   NODE_ENV,
   isProduction,
@@ -106,11 +121,23 @@ export const env = {
   // Production (a single process serving the built SPA) sets PORT and no
   // API_PORT, so it falls through correctly.
   port: Number(process.env.API_PORT ?? process.env.PORT ?? 4000),
+  // Render (and every other PaaS) routes to the container over its private
+  // network, so binding to localhost would make the service unreachable.
+  host: process.env.HOST ?? '0.0.0.0',
+  corsOrigins: corsOrigins(),
   appUrl: process.env.APP_URL ?? 'http://localhost:3000',
   databaseFile: databaseFile(),
   authSecret: authSecret(),
   sessionTtlHours: Number(process.env.SESSION_TTL_HOURS ?? 12),
   cookieName: process.env.SESSION_COOKIE_NAME ?? 'aurelis_session',
+  /**
+   * Browsers only send a cookie on a cross-origin request when it is marked
+   * `SameSite=None; Secure`. That combination is required the moment the site
+   * and the API sit on different origins, so it follows CORS_ORIGINS rather
+   * than being a separate switch someone can forget to flip. Same-origin
+   * deployments keep the stricter SameSite=Lax default.
+   */
+  crossSiteCookies: corsOrigins().length > 0,
   email: {
     provider: (process.env.EMAIL_PROVIDER ?? (process.env.EMAIL_API_KEY ? 'resend' : 'console')) as
       | 'resend'
