@@ -19,6 +19,7 @@ import {
   formatDate,
   humanize,
 } from './ui';
+import { apiUrl } from './config';
 import {
   CALL_OUTCOMES,
   INTEREST_LEVELS,
@@ -80,7 +81,7 @@ function LeadsListPage({ coldCallMode }: { coldCallMode: boolean }) {
           </p>
         </div>
         <div className="flex gap-2">
-          <a href="/api/leads/export.csv" className="os-btn os-btn-secondary">Export CSV</a>
+          <a href={apiUrl('/leads/export.csv')} className="os-btn os-btn-secondary">Export CSV</a>
           <Button variant="primary" onClick={() => setCreateOpen(true)}>
             {coldCallMode ? '+ New cold-call lead' : '+ New lead'}
           </Button>

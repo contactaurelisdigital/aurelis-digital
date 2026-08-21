@@ -1,3 +1,5 @@
+import { apiUrl } from './config';
+
 const CSRF_COOKIE = 'aurelis_csrf';
 
 function readCookie(name: string): string | null {
@@ -24,10 +26,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     if (csrf) headers.set('x-aurelis-csrf', csrf);
   }
 
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(apiUrl(path), {
     ...options,
     method,
     headers,
+    // Required for the session cookie to travel at all once the API is on a
+    // different origin; harmless when same-origin.
     credentials: 'include',
   });
 

@@ -13,6 +13,7 @@ import { Footer } from './components/Footer';
 import { Navbar } from './components/Navbar';
 import { NavigationProvider, useNavigation } from './lib/navigation';
 import { AdminApp } from './admin/AdminApp';
+import { apiUrl } from './admin/config';
 import { sectionPadding, sectionToneClass } from './lib/rhythm';
 import { brand, caseStudies, serviceHighlights, servicePages, socialItems } from './lib/site';
 import { useSeo } from './lib/seo';
@@ -724,7 +725,7 @@ function ContactPage() {
 
     setSubmitting(true);
     try {
-      const response = await fetch('/api/contact', {
+      const response = await fetch(apiUrl('/contact'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),

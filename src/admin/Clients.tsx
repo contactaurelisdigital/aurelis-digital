@@ -4,6 +4,7 @@ import { useApi } from './hooks';
 import { api, ApiError } from './api';
 import { useAuth } from './auth';
 import { Badge, Button, Card, EmptyState, Field, LoadingState, Modal, Select, TextArea, TextInput, formatCurrency, formatDate } from './ui';
+import { apiUrl } from './config';
 import { PAYMENT_METHODS } from '../../shared/types';
 
 type ClientRow = {
@@ -38,7 +39,7 @@ export function ClientsPage() {
           <p className="mt-1 text-sm text-[var(--os-muted)]">Every business Aurelis is actively delivering for.</p>
         </div>
         {user?.role === 'CEO' ? (
-          <a href="/api/clients/export.csv" className="os-btn os-btn-secondary">Export CSV</a>
+          <a href={apiUrl('/clients/export.csv')} className="os-btn os-btn-secondary">Export CSV</a>
         ) : null}
       </div>
 

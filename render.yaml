@@ -27,7 +27,7 @@ services:
     envVars:
       # Must point inside the mounted disk above, or data is lost on redeploy.
       - key: DATABASE_URL
-        value: file:/var/data/aurelis.db
+        value: file:/var/data/aurelis.sqlite
       - key: NODE_VERSION
         value: "20"
       # API-only: there is no dist/ in this service.

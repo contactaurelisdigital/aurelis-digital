@@ -9,8 +9,17 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 fs.mkdirSync(path.dirname(env.databaseFile), { recursive: true });
 
 export const db = new Database(env.databaseFile);
+// WAL lets reads proceed while a write is in flight — necessary here because
+// the hourly follow-up sweep writes while requests are being served.
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+// Without this, a write that collides with the sweep fails instantly with
+// SQLITE_BUSY instead of waiting for the other transaction to finish.
+db.pragma('busy_timeout = 5000');
+// WAL's default (FULL) fsyncs on every commit. NORMAL still cannot corrupt the
+// database — the worst case is losing the most recent commits on host power
+// loss — and avoids an fsync per write on Render's network-backed disk.
+db.pragma('synchronous = NORMAL');
 
 /**
  * The schema is applied on every boot. Every statement is `IF NOT EXISTS`, so

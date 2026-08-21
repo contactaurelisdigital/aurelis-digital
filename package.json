@@ -8,10 +8,13 @@
     "dev:server": "API_PORT=4000 tsx watch server/index.ts",
     "dev": "run-p dev:client dev:server",
     "build": "vite build",
+    "build:frontend": "vite build",
+    "build:backend": "tsc --noEmit",
     "preview": "vite preview",
     "start": "NODE_ENV=production tsx server/index.ts",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "db:migrate": "tsx server/db/migrate.ts"
   },
   "dependencies": {

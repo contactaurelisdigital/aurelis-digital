@@ -1,0 +1,5 @@
+# Aurelis Digital uses a client-side router, so every path has to be served the
+# same HTML file and resolved in the browser. Without this, static hosts
+# (Cloudflare Pages, Netlify) return 404 for anything but `/` on a hard refresh
+# or a direct link to e.g. /admin or /work/ember-bean.
+/*    /index.html   200

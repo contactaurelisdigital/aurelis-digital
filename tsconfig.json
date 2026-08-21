@@ -22,7 +22,9 @@
     },
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "types": ["node"]
+    // "vite/client" supplies import.meta.env, which the frontend reads to
+    // resolve the API base URL; "node" covers the Express server.
+    "types": ["node", "vite/client"]
   },
   "exclude": ["node_modules", "dist"]
 }

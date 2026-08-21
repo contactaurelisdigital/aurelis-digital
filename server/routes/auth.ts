@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db';
 import { hashPassword, passwordIssues, verifyPassword } from '../auth/password';
 import { clientIp, createSession, destroyAllSessionsForUser, destroySession, toSessionUser } from '../auth/session';
-import { requireAuth } from '../auth/middleware';
+import { csrfGuard, requireAuth } from '../auth/middleware';
 import { badRequest, handler, parseBody, unauthorized } from '../lib/http';
 import { rateLimit } from '../lib/rateLimit';
 import { recordAudit } from '../lib/audit';
@@ -88,8 +88,19 @@ authRouter.post(
   }),
 );
 
+/*
+  This router is deliberately mounted ahead of the global csrfGuard, because
+  /login has to be reachable before any CSRF cookie exists. That exemption must
+  not extend to the other mutating routes here, so they opt back in explicitly.
+
+  It matters more than it used to: SameSite=Lax cookies were themselves a
+  barrier to cross-site POSTs, and the split-origin deployment gives that up by
+  moving to SameSite=None. The double-submit token is now the only thing
+  standing between a forged cross-site request and a session.
+*/
 authRouter.post(
   '/logout',
+  csrfGuard,
   handler(async (req, res) => {
     if (req.user) {
       recordAudit({
@@ -124,6 +135,7 @@ const changePasswordSchema = z.object({
 
 authRouter.post(
   '/change-password',
+  csrfGuard,
   requireAuth,
   handler(async (req, res) => {
     const user = req.user!;

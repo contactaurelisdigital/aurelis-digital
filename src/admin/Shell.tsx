@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNavigation } from '../lib/navigation';
 import { useAuth } from './auth';
 import { api, ApiError } from './api';
+import { apiUrl } from './config';
 import { useDebounced } from './hooks';
 import { Button, Field, Modal, TextInput } from './ui';
 import { ROLE_LABELS } from '../../shared/types';
@@ -194,7 +195,10 @@ function NotificationsMenu({ navigate }: { navigate: (href: string) => void }) {
   }, []);
 
   useEffect(() => {
-    const source = new EventSource('/api/notifications/stream');
+    // withCredentials is what carries the session cookie when the API is on
+    // another origin; without it the stream authenticates as anonymous and
+    // closes immediately.
+    const source = new EventSource(apiUrl('/notifications/stream'), { withCredentials: true });
     source.addEventListener('notification', (event) => {
       const notification = JSON.parse((event as MessageEvent).data) as NotificationItem;
       setItems((current) => [notification, ...current.filter((item) => item.id !== notification.id)].slice(0, 100));
