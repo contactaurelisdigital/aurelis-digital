@@ -35,13 +35,13 @@ function hashToken(token: string): string {
   return crypto.createHmac('sha256', env.authSecret).update(token).digest('hex');
 }
 
-export function createSession(userId: number, req: Request, res: Response): string {
+export async function createSession(userId: number, req: Request, res: Response): Promise<string> {
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + env.sessionTtlHours * 3600 * 1000).toISOString();
 
-  db.prepare(
-    `INSERT INTO sessions (id, user_id, expires_at, user_agent, ip) VALUES (?, ?, ?, ?, ?)`,
-  ).run(hashToken(token), userId, expiresAt, req.get('user-agent') ?? null, clientIp(req));
+  await db
+    .prepare(`INSERT INTO sessions (id, user_id, expires_at, user_agent, ip) VALUES (?, ?, ?, ?, ?)`)
+    .run(hashToken(token), userId, expiresAt, req.get('user-agent') ?? null, clientIp(req));
 
   // A cross-origin frontend (site on Cloudflare, API on Render) only gets its
   // cookies back when they are SameSite=None, and browsers reject that without
@@ -70,22 +70,22 @@ export function createSession(userId: number, req: Request, res: Response): stri
   return token;
 }
 
-export function readSession(req: Request): SessionUser | null {
+export async function readSession(req: Request): Promise<SessionUser | null> {
   const token = req.cookies?.[env.cookieName];
   if (!token || typeof token !== 'string') return null;
 
-  const row = db
+  const row = (await db
     .prepare(
       `SELECT u.id, u.name, u.email, u.role, u.active, u.created_at, s.expires_at
          FROM sessions s
          JOIN users u ON u.id = s.user_id
         WHERE s.id = ?`,
     )
-    .get(hashToken(token)) as (UserRow & { expires_at: string }) | undefined;
+    .get(hashToken(token))) as (UserRow & { expires_at: string }) | undefined;
 
   if (!row) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) {
-    db.prepare(`DELETE FROM sessions WHERE id = ?`).run(hashToken(token));
+    await db.prepare(`DELETE FROM sessions WHERE id = ?`).run(hashToken(token));
     return null;
   }
   if (!row.active) return null;
@@ -93,21 +93,21 @@ export function readSession(req: Request): SessionUser | null {
   return toSessionUser(row);
 }
 
-export function destroySession(req: Request, res: Response) {
+export async function destroySession(req: Request, res: Response) {
   const token = req.cookies?.[env.cookieName];
   if (typeof token === 'string' && token) {
-    db.prepare(`DELETE FROM sessions WHERE id = ?`).run(hashToken(token));
+    await db.prepare(`DELETE FROM sessions WHERE id = ?`).run(hashToken(token));
   }
   res.clearCookie(env.cookieName, { path: '/' });
   res.clearCookie(CSRF_COOKIE, { path: '/' });
 }
 
-export function destroyAllSessionsForUser(userId: number) {
-  db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(userId);
+export async function destroyAllSessionsForUser(userId: number) {
+  await db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(userId);
 }
 
-export function purgeExpiredSessions() {
-  db.prepare(`DELETE FROM sessions WHERE expires_at < datetime('now')`).run();
+export async function purgeExpiredSessions() {
+  await db.prepare(`DELETE FROM sessions WHERE expires_at < datetime('now')`).run();
 }
 
 export function clientIp(req: Request): string {

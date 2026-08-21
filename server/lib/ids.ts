@@ -14,18 +14,18 @@ export type ReferencePrefix = keyof typeof TABLE_BY_PREFIX;
  * existing rows for the current year, inside the caller's transaction, so
  * concurrent inserts can't collide (the UNIQUE index is the backstop).
  */
-export function nextReference(prefix: ReferencePrefix): string {
+export async function nextReference(prefix: ReferencePrefix): Promise<string> {
   const table = TABLE_BY_PREFIX[prefix];
   const year = new Date().getFullYear();
-  const row = db
+  const row = (await db
     .prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE reference LIKE ?`)
-    .get(`${prefix}-${year}-%`) as { count: number };
+    .get(`${prefix}-${year}-%`)) as { count: number };
   let sequence = row.count + 1;
 
   // Skip any reference that already exists (e.g. after a deletion).
   for (let attempt = 0; attempt < 1000; attempt += 1) {
     const candidate = `${prefix}-${year}-${String(sequence).padStart(4, '0')}`;
-    const existing = db.prepare(`SELECT 1 FROM ${table} WHERE reference = ?`).get(candidate);
+    const existing = await db.prepare(`SELECT 1 FROM ${table} WHERE reference = ?`).get(candidate);
     if (!existing) return candidate;
     sequence += 1;
   }

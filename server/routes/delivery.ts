@@ -3,13 +3,7 @@ import { z } from 'zod';
 import { db, tx } from '../db';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { accessFor } from '../../shared/permissions';
-import {
-  CLIENT_STATUSES,
-  PRIORITIES,
-  PROJECT_STAGES,
-  PROJECT_STATUSES,
-  TASK_STATUSES,
-} from '../../shared/types';
+import { CLIENT_STATUSES, PRIORITIES, PROJECT_STAGES, PROJECT_STATUSES, TASK_STATUSES } from '../../shared/types';
 import { badRequest, conflict, forbidden, handler, idParam, notFound, parseBody } from '../lib/http';
 import { recordAudit } from '../lib/audit';
 import { logActivity } from '../lib/crm';
@@ -45,7 +39,7 @@ const CLIENT_SELECT = `
          (SELECT COUNT(*) FROM projects p WHERE p.client_id = cl.id) AS projectCount,
          (SELECT AVG(p.progress) FROM projects p WHERE p.client_id = cl.id AND p.status = 'ACTIVE') AS averageProgress,
          COALESCE((SELECT SUM(amount) FROM payments pay WHERE pay.client_id = cl.id), 0) AS amountPaid,
-         MAX(0, cl.contract_value - COALESCE((SELECT SUM(amount) FROM payments pay WHERE pay.client_id = cl.id), 0)) AS amountPending
+         GREATEST(0::real, cl.contract_value - COALESCE((SELECT SUM(amount) FROM payments pay WHERE pay.client_id = cl.id), 0)) AS amountPending
     FROM clients cl
     JOIN companies c ON c.id = cl.company_id
     LEFT JOIN users u ON u.id = cl.account_manager_id
@@ -56,9 +50,9 @@ clientsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const scope = clientFilter(user, 'cl');
-    const rows = db
+    const rows = (await db
       .prepare(`${CLIENT_SELECT} WHERE ${scope.sql} ORDER BY cl.created_at DESC LIMIT 200`)
-      .all(...scope.params) as Record<string, unknown>[];
+      .all(...scope.params)) as Record<string, unknown>[];
     res.json({ clients: redactList(user, 'clients', rows) });
   }),
 );
@@ -70,9 +64,9 @@ clientsRouter.get(
     const user = req.user!;
     if (accessFor(user.role, 'revenue', 'view') === 'none') throw forbidden();
     const scope = clientFilter(user, 'cl');
-    const rows = db
+    const rows = (await db
       .prepare(`${CLIENT_SELECT} WHERE ${scope.sql} ORDER BY cl.created_at DESC`)
-      .all(...scope.params) as Record<string, unknown>[];
+      .all(...scope.params)) as Record<string, unknown>[];
 
     const csv = toCsv(rows, [
       ['reference', 'Reference'],
@@ -96,13 +90,14 @@ clientsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const id = idParam(req);
-    if (!canViewClient(user, id)) throw notFound('Client not found.');
+    if (!(await canViewClient(user, id))) throw notFound('Client not found.');
 
-    const client = db.prepare(`${CLIENT_SELECT} WHERE cl.id = ?`).get(id) as Record<string, unknown> | undefined;
+    const client = (await db.prepare(`${CLIENT_SELECT} WHERE cl.id = ?`).get(id)) as
+      Record<string, unknown> | undefined;
     if (!client) throw notFound('Client not found.');
 
     const projectScope = projectFilter(user, 'p');
-    const projects = db
+    const projects = (await db
       .prepare(
         `SELECT p.id, p.reference, p.name, p.description, p.stage, p.status, p.progress, p.priority,
                 p.start_date AS startDate, p.deadline, p.contract_value AS contractValue, u.name AS ownerName
@@ -110,17 +105,19 @@ clientsRouter.get(
           WHERE p.client_id = ? AND ${projectScope.sql}
           ORDER BY p.created_at DESC`,
       )
-      .all(id, ...projectScope.params) as Record<string, unknown>[];
+      .all(id, ...projectScope.params)) as Record<string, unknown>[];
 
-    const contacts = db
-      .prepare(`SELECT id, name, designation, email, phone FROM contacts WHERE company_id = ? ORDER BY is_primary DESC, name`)
+    const contacts = await db
+      .prepare(
+        `SELECT id, name, designation, email, phone FROM contacts WHERE company_id = ? ORDER BY is_primary DESC, name`,
+      )
       .all(client.companyId as number);
 
     const docScope = documentFilter(user, 'd');
     const documents =
       docScope.sql === '1=0'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT d.id, d.title, d.category, d.summary, d.external_url AS externalUrl, d.created_at AS createdAt
                  FROM documents d WHERE d.client_id = ? AND ${docScope.sql} ORDER BY d.created_at DESC`,
@@ -128,7 +125,7 @@ clientsRouter.get(
             .all(id, ...docScope.params);
 
     const activityScope = activityVisibilityFilter(user, 'a');
-    const timeline = db
+    const timeline = await db
       .prepare(
         `SELECT a.id, a.type, a.title, a.detail, a.occurred_at AS occurredAt, u.name AS actorName
            FROM activities a LEFT JOIN users u ON u.id = a.actor_id
@@ -140,7 +137,7 @@ clientsRouter.get(
     const payments =
       accessFor(user.role, 'payments', 'view') === 'none'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT p.id, p.amount, p.method, p.note, p.received_at AS receivedAt, p.project_id AS projectId, u.name AS recordedByName
                  FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
@@ -174,27 +171,28 @@ clientsRouter.post(
     const user = req.user!;
     const id = idParam(req);
     if (accessFor(user.role, 'payments', 'edit') !== 'full') throw forbidden('Only the CEO can record payments.');
-    if (!canViewClient(user, id)) throw notFound('Client not found.');
+    if (!(await canViewClient(user, id))) throw notFound('Client not found.');
 
     const data = parseBody(paymentSchema, req.body);
-    const client = db.prepare(`SELECT company_id, reference FROM clients WHERE id = ?`).get(id) as
-      | { company_id: number; reference: string }
-      | undefined;
+    const client = (await db.prepare(`SELECT company_id, reference FROM clients WHERE id = ?`).get(id)) as
+      { company_id: number; reference: string } | undefined;
     if (!client) throw notFound('Client not found.');
 
     if (data.projectId) {
-      const project = db.prepare(`SELECT id FROM projects WHERE id = ? AND client_id = ?`).get(data.projectId, id);
+      const project = await db
+        .prepare(`SELECT id FROM projects WHERE id = ? AND client_id = ?`)
+        .get(data.projectId, id);
       if (!project) throw badRequest('That project does not belong to this client.');
     }
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO payments (client_id, project_id, amount, method, note, received_at, recorded_by)
          VALUES (?, ?, ?, ?, ?, COALESCE(?, datetime('now')), ?)`,
       )
       .run(id, data.projectId ?? null, data.amount, data.method, data.note || null, data.receivedAt || null, user.id);
 
-    logActivity({
+    await logActivity({
       companyId: client.company_id,
       clientId: id,
       projectId: data.projectId ?? null,
@@ -205,7 +203,7 @@ clientsRouter.post(
       actorId: user.id,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'payment.recorded',
       entityType: 'payment',
@@ -233,26 +231,28 @@ clientsRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     if (accessFor(user.role, 'clients', 'edit') !== 'full') throw forbidden();
-    if (!canViewClient(user, id)) throw notFound('Client not found.');
+    if (!(await canViewClient(user, id))) throw notFound('Client not found.');
 
-    const before = db.prepare(`SELECT * FROM clients WHERE id = ?`).get(id) as Record<string, unknown>;
+    const before = (await db.prepare(`SELECT * FROM clients WHERE id = ?`).get(id)) as Record<string, unknown>;
     const data = parseBody(clientUpdateSchema, req.body);
 
-    db.prepare(
-      `UPDATE clients SET status = COALESCE(?, status), contract_value = COALESCE(?, contract_value),
+    await db
+      .prepare(
+        `UPDATE clients SET status = COALESCE(?, status), contract_value = COALESCE(?, contract_value),
               start_date = COALESCE(?, start_date), account_manager_id = COALESCE(?, account_manager_id),
               notes = COALESCE(?, notes), updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(
-      data.status ?? null,
-      data.contractValue ?? null,
-      data.startDate || null,
-      data.accountManagerId ?? null,
-      data.notes || null,
-      id,
-    );
+      )
+      .run(
+        data.status ?? null,
+        data.contractValue ?? null,
+        data.startDate || null,
+        data.accountManagerId ?? null,
+        data.notes || null,
+        id,
+      );
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'client.updated',
       entityType: 'client',
@@ -263,7 +263,9 @@ clientsRouter.patch(
       req,
     });
 
-    res.json({ client: db.prepare(`${CLIENT_SELECT} WHERE cl.id = ?`).get(id) });
+    res.json({
+      client: await db.prepare(`${CLIENT_SELECT} WHERE cl.id = ?`).get(id),
+    });
   }),
 );
 
@@ -297,9 +299,9 @@ handoffsRouter.get(
         ? { sql: '1=1', params: [] as unknown[] }
         : { sql: 'h.submitted_by = ?', params: [user.id] as unknown[] };
 
-    const handoffs = db
+    const handoffs = (await db
       .prepare(`${HANDOFF_SELECT} WHERE ${scope.sql} ORDER BY h.created_at DESC LIMIT 200`)
-      .all(...scope.params) as Record<string, unknown>[];
+      .all(...scope.params)) as Record<string, unknown>[];
 
     // Sales must not read back the commercial summary of other people's deals.
     const visible = access === 'full' ? handoffs : handoffs;
@@ -327,8 +329,8 @@ handoffsRouter.post(
     }
     const data = parseBody(handoffAcceptSchema, req.body);
 
-    const created = tx(() => {
-      const handoff = db.prepare(`SELECT * FROM handoffs WHERE id = ?`).get(id) as
+    const created = await tx(async () => {
+      const handoff = (await db.prepare(`SELECT * FROM handoffs WHERE id = ?`).get(id)) as
         | {
             id: number;
             client_id: number;
@@ -340,62 +342,81 @@ handoffsRouter.post(
           }
         | undefined;
       if (!handoff) throw notFound('Handoff not found.');
-      if (handoff.status === 'ACCEPTED' || handoff.project_id) throw conflict('This handoff has already been accepted.');
+      if (handoff.status === 'ACCEPTED' || handoff.project_id)
+        throw conflict('This handoff has already been accepted.');
       if (handoff.status !== 'SUBMITTED') throw badRequest('This handoff has not been submitted yet.');
 
-      const client = db.prepare(`SELECT id, company_id, contract_value FROM clients WHERE id = ?`).get(handoff.client_id) as {
+      const client = (await db
+        .prepare(`SELECT id, company_id, contract_value FROM clients WHERE id = ?`)
+        .get(handoff.client_id)) as {
         id: number;
         company_id: number;
         contract_value: number | null;
       };
 
-      const reference = nextReference('PJ');
+      const reference = await nextReference('PJ');
       const projectId = Number(
-        db
-          .prepare(
-            `INSERT INTO projects (reference, client_id, company_id, name, description, stage, status, priority,
+        (
+          await db
+            .prepare(
+              `INSERT INTO projects (reference, client_id, company_id, name, description, stage, status, priority,
                                    start_date, deadline, owner_id, contract_value, created_by)
              VALUES (?, ?, ?, ?, ?, 'PLANNING', 'ACTIVE', ?, date('now'), ?, ?, ?, ?)`,
-          )
-          .run(
-            reference,
-            client.id,
-            client.company_id,
-            handoff.project_name,
-            handoff.requirements,
-            data.priority,
-            data.deadline || null,
-            data.ownerId ?? user.id,
-            client.contract_value,
-            user.id,
-          ).lastInsertRowid,
+            )
+            .run(
+              reference,
+              client.id,
+              client.company_id,
+              handoff.project_name,
+              handoff.requirements,
+              data.priority,
+              data.deadline || null,
+              data.ownerId ?? user.id,
+              client.contract_value,
+              user.id,
+            )
+        ).lastInsertRowid,
       );
 
       // Standard delivery milestones so progress can be tracked immediately.
-      const milestones = ['Discovery', 'Requirements', 'UI/UX', 'Design approval', 'Development', 'Content', 'Testing', 'Deployment', 'Handover'];
-      const insertMilestone = db.prepare(`INSERT INTO project_milestones (project_id, name, position) VALUES (?, ?, ?)`);
+      const milestones = [
+        'Discovery',
+        'Requirements',
+        'UI/UX',
+        'Design approval',
+        'Development',
+        'Content',
+        'Testing',
+        'Deployment',
+        'Handover',
+      ];
+      const insertMilestone = await db.prepare(
+        `INSERT INTO project_milestones (project_id, name, position) VALUES (?, ?, ?)`,
+      );
       milestones.forEach((name, index) => insertMilestone.run(projectId, name, index));
 
       if (handoff.requirements) {
-        db.prepare(`INSERT INTO requirements (project_id, title, detail, status, source, created_by) VALUES (?, ?, ?, 'PENDING', 'HANDOFF', ?)`).run(
-          projectId,
-          'Requirements from sales handoff',
-          handoff.requirements,
-          user.id,
-        );
+        await db
+          .prepare(
+            `INSERT INTO requirements (project_id, title, detail, status, source, created_by) VALUES (?, ?, ?, 'PENDING', 'HANDOFF', ?)`,
+          )
+          .run(projectId, 'Requirements from sales handoff', handoff.requirements, user.id);
       }
 
-      db.prepare(
-        `UPDATE handoffs SET status = 'ACCEPTED', accepted_by = ?, accepted_at = datetime('now'), project_id = ?, updated_at = datetime('now') WHERE id = ?`,
-      ).run(user.id, projectId, id);
+      await db
+        .prepare(
+          `UPDATE handoffs SET status = 'ACCEPTED', accepted_by = ?, accepted_at = datetime('now'), project_id = ?, updated_at = datetime('now') WHERE id = ?`,
+        )
+        .run(user.id, projectId, id);
 
-      db.prepare(`UPDATE clients SET status = 'ACTIVE', updated_at = datetime('now') WHERE id = ?`).run(client.id);
-      db.prepare(`INSERT OR IGNORE INTO project_members (project_id, user_id, role_label) VALUES (?, ?, 'Owner')`).run(
-        projectId,
-        data.ownerId ?? user.id,
-      );
+      await db
+        .prepare(`UPDATE clients SET status = 'ACTIVE', updated_at = datetime('now') WHERE id = ?`)
+        .run(client.id);
+      await db
+        .prepare(`INSERT OR IGNORE INTO project_members (project_id, user_id, role_label) VALUES (?, ?, 'Owner')`)
+        .run(projectId, data.ownerId ?? user.id);
 
-      logActivity({
+      await logActivity({
         companyId: client.company_id,
         clientId: client.id,
         projectId,
@@ -409,7 +430,7 @@ handoffsRouter.post(
       return { projectId, reference, companyId: client.company_id, handoff };
     });
 
-    notifyRoles(['CEO'], {
+    await notifyRoles(['CEO'], {
       type: 'NEW_PROJECT',
       title: 'Project created from handoff',
       message: created.reference,
@@ -418,7 +439,7 @@ handoffsRouter.post(
       href: `/admin/projects/${created.projectId}`,
       dedupeKey: `project-created:${created.projectId}`,
     });
-    notifyUsers([created.handoff && (data.ownerId ?? user.id)], {
+    await notifyUsers([created.handoff && (data.ownerId ?? user.id)], {
       type: 'NEW_PROJECT',
       title: 'You own a new project',
       message: created.reference,
@@ -427,7 +448,7 @@ handoffsRouter.post(
       href: `/admin/projects/${created.projectId}`,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'handoff.accepted',
       entityType: 'handoff',
@@ -477,9 +498,9 @@ projectsRouter.get(
       filters.push({ sql: `p.stage = ?`, params: [req.query.stage] });
     }
     const filter = and(...filters);
-    const projects = db
+    const projects = (await db
       .prepare(`${PROJECT_SELECT} WHERE ${filter.sql} ORDER BY p.updated_at DESC LIMIT 200`)
-      .all(...filter.params) as Record<string, unknown>[];
+      .all(...filter.params)) as Record<string, unknown>[];
     res.json({ projects: redactList(user, 'projects', projects) });
   }),
 );
@@ -490,9 +511,9 @@ projectsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const scope = projectFilter(user, 'p');
-    const rows = db
+    const rows = (await db
       .prepare(`${PROJECT_SELECT} WHERE ${scope.sql} AND p.status != 'CANCELLED' ORDER BY p.updated_at DESC`)
-      .all(...scope.params) as Record<string, unknown>[];
+      .all(...scope.params)) as Record<string, unknown>[];
 
     const stages = PROJECT_STAGES.map((stage) => ({
       stage,
@@ -507,26 +528,37 @@ projectsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const id = idParam(req);
-    if (!canViewProject(user, id)) throw notFound('Project not found.');
+    if (!(await canViewProject(user, id))) throw notFound('Project not found.');
 
-    const project = db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(id) as Record<string, unknown> | undefined;
+    const project = (await db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(id)) as
+      Record<string, unknown> | undefined;
     if (!project) throw notFound('Project not found.');
 
     // Sales' limited view stops at the commercial summary.
     if (accessFor(user.role, 'projects', 'view') === 'limited') {
-      res.json({ project: redactForRole(user, 'projects', project), milestones: [], tasks: [], requirements: [], documents: [], team: [], timeline: [] });
+      res.json({
+        project: redactForRole(user, 'projects', project),
+        milestones: [],
+        tasks: [],
+        requirements: [],
+        documents: [],
+        team: [],
+        timeline: [],
+      });
       return;
     }
 
-    const milestones = db
-      .prepare(`SELECT id, name, position, progress, due_date AS dueDate FROM project_milestones WHERE project_id = ? ORDER BY position`)
+    const milestones = await db
+      .prepare(
+        `SELECT id, name, position, progress, due_date AS dueDate FROM project_milestones WHERE project_id = ? ORDER BY position`,
+      )
       .all(id);
 
     const taskScope = taskFilter(user, 't');
     const tasks =
       taskScope.sql === '1=0'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT t.id, t.title, t.description, t.status, t.priority, t.deadline,
                       t.assignee_id AS assigneeId, u.name AS assigneeName, t.updated_at AS updatedAt
@@ -539,22 +571,24 @@ projectsRouter.get(
     const requirements =
       accessFor(user.role, 'requirements', 'view') === 'none'
         ? []
-        : db
-            .prepare(`SELECT id, title, detail, status, source, created_at AS createdAt FROM requirements WHERE project_id = ? ORDER BY created_at DESC`)
+        : await db
+            .prepare(
+              `SELECT id, title, detail, status, source, created_at AS createdAt FROM requirements WHERE project_id = ? ORDER BY created_at DESC`,
+            )
             .all(id);
 
     const docScope = documentFilter(user, 'd');
     const documents =
       docScope.sql === '1=0'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT d.id, d.title, d.category, d.summary, d.external_url AS externalUrl, d.created_at AS createdAt
                  FROM documents d WHERE d.project_id = ? AND ${docScope.sql} ORDER BY d.created_at DESC`,
             )
             .all(id, ...docScope.params);
 
-    const team = db
+    const team = await db
       .prepare(
         `SELECT u.id, u.name, u.role, pm.role_label AS roleLabel
            FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ?`,
@@ -562,7 +596,7 @@ projectsRouter.get(
       .all(id);
 
     const activityScope = activityVisibilityFilter(user, 'a');
-    const timeline = db
+    const timeline = await db
       .prepare(
         `SELECT a.id, a.type, a.title, a.detail, a.occurred_at AS occurredAt, u.name AS actorName
            FROM activities a LEFT JOIN users u ON u.id = a.actor_id
@@ -574,7 +608,7 @@ projectsRouter.get(
     const payments =
       accessFor(user.role, 'payments', 'view') === 'none'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT p.id, p.amount, p.method, p.note, p.received_at AS receivedAt, u.name AS recordedByName
                  FROM payments p LEFT JOIN users u ON u.id = p.recorded_by
@@ -582,7 +616,16 @@ projectsRouter.get(
             )
             .all(id);
 
-    res.json({ project, milestones, tasks, requirements, documents, team, timeline, payments });
+    res.json({
+      project,
+      milestones,
+      tasks,
+      requirements,
+      documents,
+      team,
+      timeline,
+      payments,
+    });
   }),
 );
 
@@ -605,41 +648,41 @@ projectsRouter.post(
     if (accessFor(user.role, 'projects', 'edit') !== 'full') throw forbidden();
     const data = parseBody(projectCreateSchema, req.body);
 
-    const client = db.prepare(`SELECT id, company_id FROM clients WHERE id = ?`).get(data.clientId) as
-      | { id: number; company_id: number }
-      | undefined;
+    const client = (await db.prepare(`SELECT id, company_id FROM clients WHERE id = ?`).get(data.clientId)) as
+      { id: number; company_id: number } | undefined;
     if (!client) throw badRequest('Unknown client.');
 
-    const created = tx(() => {
-      const reference = nextReference('PJ');
+    const created = await tx(async () => {
+      const reference = await nextReference('PJ');
       const projectId = Number(
-        db
-          .prepare(
-            `INSERT INTO projects (reference, client_id, company_id, name, description, stage, status, priority,
+        (
+          await db
+            .prepare(
+              `INSERT INTO projects (reference, client_id, company_id, name, description, stage, status, priority,
                                    start_date, deadline, owner_id, contract_value, created_by)
              VALUES (?, ?, ?, ?, ?, 'PLANNING', 'ACTIVE', ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            reference,
-            client.id,
-            client.company_id,
-            data.name,
-            data.description || null,
-            data.priority,
-            data.startDate || new Date().toISOString().slice(0, 10),
-            data.deadline || null,
-            data.ownerId ?? user.id,
-            data.contractValue ?? null,
-            user.id,
-          ).lastInsertRowid,
+            )
+            .run(
+              reference,
+              client.id,
+              client.company_id,
+              data.name,
+              data.description || null,
+              data.priority,
+              data.startDate || new Date().toISOString().slice(0, 10),
+              data.deadline || null,
+              data.ownerId ?? user.id,
+              data.contractValue ?? null,
+              user.id,
+            )
+        ).lastInsertRowid,
       );
 
-      db.prepare(`INSERT OR IGNORE INTO project_members (project_id, user_id, role_label) VALUES (?, ?, 'Owner')`).run(
-        projectId,
-        data.ownerId ?? user.id,
-      );
+      await db
+        .prepare(`INSERT OR IGNORE INTO project_members (project_id, user_id, role_label) VALUES (?, ?, 'Owner')`)
+        .run(projectId, data.ownerId ?? user.id);
 
-      logActivity({
+      await logActivity({
         companyId: client.company_id,
         clientId: client.id,
         projectId,
@@ -652,7 +695,7 @@ projectsRouter.post(
       return { projectId, reference };
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'project.created',
       entityType: 'project',
@@ -661,7 +704,9 @@ projectsRouter.post(
       req,
     });
 
-    res.status(201).json({ project: db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(created.projectId) });
+    res.status(201).json({
+      project: await db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(created.projectId),
+    });
   }),
 );
 
@@ -682,10 +727,10 @@ projectsRouter.patch(
   handler(async (req, res) => {
     const user = req.user!;
     const id = idParam(req);
-    assertCanEditProject(user, id);
+    await assertCanEditProject(user, id);
     const data = parseBody(projectUpdateSchema, req.body);
 
-    const before = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(id) as {
+    const before = (await db.prepare(`SELECT * FROM projects WHERE id = ?`).get(id)) as {
       id: number;
       reference: string;
       name: string;
@@ -696,31 +741,37 @@ projectsRouter.patch(
       owner_id: number | null;
     };
 
-    if (data.contractValue !== undefined && data.contractValue !== null && accessFor(user.role, 'revenue', 'edit') === 'none') {
+    if (
+      data.contractValue !== undefined &&
+      data.contractValue !== null &&
+      accessFor(user.role, 'revenue', 'edit') === 'none'
+    ) {
       throw forbidden('You cannot change commercial values.');
     }
 
-    db.prepare(
-      `UPDATE projects SET name = COALESCE(?, name), description = COALESCE(?, description),
+    await db
+      .prepare(
+        `UPDATE projects SET name = COALESCE(?, name), description = COALESCE(?, description),
               stage = COALESCE(?, stage), status = COALESCE(?, status), priority = COALESCE(?, priority),
               progress = COALESCE(?, progress), deadline = COALESCE(?, deadline), owner_id = COALESCE(?, owner_id),
               contract_value = COALESCE(?, contract_value), updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(
-      data.name ?? null,
-      data.description || null,
-      data.stage ?? null,
-      data.status ?? null,
-      data.priority ?? null,
-      data.progress ?? null,
-      data.deadline || null,
-      data.ownerId ?? null,
-      data.contractValue ?? null,
-      id,
-    );
+      )
+      .run(
+        data.name ?? null,
+        data.description || null,
+        data.stage ?? null,
+        data.status ?? null,
+        data.priority ?? null,
+        data.progress ?? null,
+        data.deadline || null,
+        data.ownerId ?? null,
+        data.contractValue ?? null,
+        id,
+      );
 
     if (data.stage && data.stage !== before.stage) {
-      logActivity({
+      await logActivity({
         companyId: before.company_id,
         clientId: before.client_id,
         projectId: id,
@@ -729,7 +780,7 @@ projectsRouter.patch(
         visibility: 'DELIVERY',
         actorId: user.id,
       });
-      recordAudit({
+      await recordAudit({
         actor: user,
         action: 'project.stage_changed',
         entityType: 'project',
@@ -740,8 +791,8 @@ projectsRouter.patch(
         req,
       });
       if (data.stage === 'COMPLETED') {
-        db.prepare(`UPDATE projects SET status = 'COMPLETED', progress = 100 WHERE id = ?`).run(id);
-        notifyRoles(['CEO'], {
+        await db.prepare(`UPDATE projects SET status = 'COMPLETED', progress = 100 WHERE id = ?`).run(id);
+        await notifyRoles(['CEO'], {
           type: 'PROJECT_MILESTONE',
           title: 'Project completed',
           message: `${before.name} (${before.reference})`,
@@ -754,7 +805,7 @@ projectsRouter.patch(
     }
 
     if (data.progress !== undefined && data.progress !== before.progress) {
-      recordAudit({
+      await recordAudit({
         actor: user,
         action: 'project.progress_changed',
         entityType: 'project',
@@ -766,7 +817,9 @@ projectsRouter.patch(
       });
     }
 
-    res.json({ project: db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(id) });
+    res.json({
+      project: await db.prepare(`${PROJECT_SELECT} WHERE p.id = ?`).get(id),
+    });
   }),
 );
 
@@ -783,26 +836,30 @@ projectsRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     const milestoneId = idParam(req, 'milestoneId');
-    assertCanEditProject(user, id);
+    await assertCanEditProject(user, id);
     const data = parseBody(milestoneSchema, req.body);
 
-    const milestone = db.prepare(`SELECT * FROM project_milestones WHERE id = ? AND project_id = ?`).get(milestoneId, id) as
-      | { id: number; name: string; progress: number }
-      | undefined;
+    const milestone = (await db
+      .prepare(`SELECT * FROM project_milestones WHERE id = ? AND project_id = ?`)
+      .get(milestoneId, id)) as { id: number; name: string; progress: number } | undefined;
     if (!milestone) throw notFound('Milestone not found.');
 
-    db.prepare(
-      `UPDATE project_milestones SET name = COALESCE(?, name), progress = COALESCE(?, progress),
+    await db
+      .prepare(
+        `UPDATE project_milestones SET name = COALESCE(?, name), progress = COALESCE(?, progress),
               due_date = COALESCE(?, due_date), updated_at = datetime('now') WHERE id = ?`,
-    ).run(data.name ?? null, data.progress ?? null, data.dueDate || null, milestoneId);
+      )
+      .run(data.name ?? null, data.progress ?? null, data.dueDate || null, milestoneId);
 
-    const rollup = db.prepare(`SELECT AVG(progress) AS avg FROM project_milestones WHERE project_id = ?`).get(id) as {
+    const rollup = (await db
+      .prepare(`SELECT AVG(progress) AS avg FROM project_milestones WHERE project_id = ?`)
+      .get(id)) as {
       avg: number | null;
     };
     const overall = Math.round(rollup.avg ?? 0);
-    db.prepare(`UPDATE projects SET progress = ?, updated_at = datetime('now') WHERE id = ?`).run(overall, id);
+    await db.prepare(`UPDATE projects SET progress = ?, updated_at = datetime('now') WHERE id = ?`).run(overall, id);
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'milestone.updated',
       entityType: 'project',
@@ -812,8 +869,10 @@ projectsRouter.patch(
     });
 
     res.json({
-      milestones: db
-        .prepare(`SELECT id, name, position, progress, due_date AS dueDate FROM project_milestones WHERE project_id = ? ORDER BY position`)
+      milestones: await db
+        .prepare(
+          `SELECT id, name, position, progress, due_date AS dueDate FROM project_milestones WHERE project_id = ? ORDER BY position`,
+        )
         .all(id),
       progress: overall,
     });
@@ -832,21 +891,25 @@ projectsRouter.post(
   handler(async (req, res) => {
     const user = req.user!;
     const id = idParam(req);
-    if (!canViewProject(user, id)) throw notFound('Project not found.');
+    if (!(await canViewProject(user, id))) throw notFound('Project not found.');
     const data = parseBody(requirementSchema, req.body);
 
-    const info = db
-      .prepare(`INSERT INTO requirements (project_id, title, detail, status, source, created_by) VALUES (?, ?, ?, ?, 'INTERNAL', ?)`)
+    const info = await db
+      .prepare(
+        `INSERT INTO requirements (project_id, title, detail, status, source, created_by) VALUES (?, ?, ?, ?, 'INTERNAL', ?)`,
+      )
       .run(id, data.title, data.detail || null, data.status, user.id);
 
-    const project = db.prepare(`SELECT company_id, client_id, owner_id, name FROM projects WHERE id = ?`).get(id) as {
+    const project = (await db
+      .prepare(`SELECT company_id, client_id, owner_id, name FROM projects WHERE id = ?`)
+      .get(id)) as {
       company_id: number;
       client_id: number;
       owner_id: number | null;
       name: string;
     };
 
-    logActivity({
+    await logActivity({
       companyId: project.company_id,
       clientId: project.client_id,
       projectId: id,
@@ -857,7 +920,7 @@ projectsRouter.post(
       actorId: user.id,
     });
 
-    notifyUsers([project.owner_id], {
+    await notifyUsers([project.owner_id], {
       type: 'REQUIREMENT_CHANGED',
       title: 'Requirement added',
       message: `${project.name} — ${data.title}`,
@@ -877,20 +940,22 @@ projectsRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     const requirementId = idParam(req, 'requirementId');
-    if (!canViewProject(user, id)) throw notFound('Project not found.');
+    if (!(await canViewProject(user, id))) throw notFound('Project not found.');
     const data = parseBody(requirementSchema.partial(), req.body);
 
-    const existing = db.prepare(`SELECT * FROM requirements WHERE id = ? AND project_id = ?`).get(requirementId, id) as
-      | { id: number; title: string; status: string }
-      | undefined;
+    const existing = (await db
+      .prepare(`SELECT * FROM requirements WHERE id = ? AND project_id = ?`)
+      .get(requirementId, id)) as { id: number; title: string; status: string } | undefined;
     if (!existing) throw notFound('Requirement not found.');
 
-    db.prepare(
-      `UPDATE requirements SET title = COALESCE(?, title), detail = COALESCE(?, detail),
+    await db
+      .prepare(
+        `UPDATE requirements SET title = COALESCE(?, title), detail = COALESCE(?, detail),
               status = COALESCE(?, status), updated_at = datetime('now') WHERE id = ?`,
-    ).run(data.title ?? null, data.detail || null, data.status ?? null, requirementId);
+      )
+      .run(data.title ?? null, data.detail || null, data.status ?? null, requirementId);
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'requirement.updated',
       entityType: 'requirement',
@@ -933,7 +998,9 @@ tasksRouter.get(
       filters.push({ sql: `t.status = ?`, params: [req.query.status] });
     }
     const filter = and(...filters);
-    const tasks = db.prepare(`${TASK_SELECT} WHERE ${filter.sql} ORDER BY t.deadline IS NULL, t.deadline LIMIT 300`).all(...filter.params);
+    const tasks = await db
+      .prepare(`${TASK_SELECT} WHERE ${filter.sql} ORDER BY t.deadline IS NULL, t.deadline LIMIT 300`)
+      .all(...filter.params);
     res.json({ tasks });
   }),
 );
@@ -954,9 +1021,9 @@ tasksRouter.post(
   handler(async (req, res) => {
     const user = req.user!;
     const data = parseBody(taskSchema, req.body);
-    if (!canViewProject(user, data.projectId)) throw notFound('Project not found.');
+    if (!(await canViewProject(user, data.projectId))) throw notFound('Project not found.');
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO project_tasks (project_id, title, description, assignee_id, priority, status, deadline, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -974,11 +1041,10 @@ tasksRouter.post(
 
     const id = Number(info.lastInsertRowid);
     if (data.assigneeId) {
-      db.prepare(`INSERT OR IGNORE INTO project_members (project_id, user_id, role_label) VALUES (?, ?, 'Contributor')`).run(
-        data.projectId,
-        data.assigneeId,
-      );
-      notifyUsers([data.assigneeId], {
+      await db
+        .prepare(`INSERT OR IGNORE INTO project_members (project_id, user_id, role_label) VALUES (?, ?, 'Contributor')`)
+        .run(data.projectId, data.assigneeId);
+      await notifyUsers([data.assigneeId], {
         type: 'TASK_ASSIGNED',
         title: 'Task assigned to you',
         message: data.title,
@@ -988,7 +1054,7 @@ tasksRouter.post(
       });
     }
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'task.created',
       entityType: 'task',
@@ -997,7 +1063,9 @@ tasksRouter.post(
       req,
     });
 
-    res.status(201).json({ task: db.prepare(`${TASK_SELECT} WHERE t.id = ?`).get(id) });
+    res.status(201).json({
+      task: await db.prepare(`${TASK_SELECT} WHERE t.id = ?`).get(id),
+    });
   }),
 );
 
@@ -1008,29 +1076,39 @@ tasksRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     const scope = taskFilter(user, 't');
-    const existing = db.prepare(`SELECT t.* FROM project_tasks t WHERE t.id = ? AND ${scope.sql}`).get(id, ...scope.params) as
-      | { id: number; project_id: number; title: string; status: string; assignee_id: number | null }
+    const existing = (await db
+      .prepare(`SELECT t.* FROM project_tasks t WHERE t.id = ? AND ${scope.sql}`)
+      .get(id, ...scope.params)) as
+      | {
+          id: number;
+          project_id: number;
+          title: string;
+          status: string;
+          assignee_id: number | null;
+        }
       | undefined;
     if (!existing) throw notFound('Task not found.');
 
     const data = parseBody(taskSchema.partial().omit({ projectId: true }), req.body);
-    db.prepare(
-      `UPDATE project_tasks SET title = COALESCE(?, title), description = COALESCE(?, description),
+    await db
+      .prepare(
+        `UPDATE project_tasks SET title = COALESCE(?, title), description = COALESCE(?, description),
               assignee_id = COALESCE(?, assignee_id), priority = COALESCE(?, priority),
               status = COALESCE(?, status), deadline = COALESCE(?, deadline), updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(
-      data.title ?? null,
-      data.description || null,
-      data.assigneeId ?? null,
-      data.priority ?? null,
-      data.status ?? null,
-      data.deadline || null,
-      id,
-    );
+      )
+      .run(
+        data.title ?? null,
+        data.description || null,
+        data.assigneeId ?? null,
+        data.priority ?? null,
+        data.status ?? null,
+        data.deadline || null,
+        id,
+      );
 
     if (data.assigneeId && data.assigneeId !== existing.assignee_id) {
-      notifyUsers([data.assigneeId], {
+      await notifyUsers([data.assigneeId], {
         type: 'TASK_ASSIGNED',
         title: 'Task assigned to you',
         message: existing.title,
@@ -1041,7 +1119,7 @@ tasksRouter.patch(
     }
 
     if (data.status && data.status !== existing.status) {
-      recordAudit({
+      await recordAudit({
         actor: user,
         action: 'task.status_changed',
         entityType: 'task',
@@ -1053,6 +1131,8 @@ tasksRouter.patch(
       });
     }
 
-    res.json({ task: db.prepare(`${TASK_SELECT} WHERE t.id = ?`).get(id) });
+    res.json({
+      task: await db.prepare(`${TASK_SELECT} WHERE t.id = ?`).get(id),
+    });
   }),
 );

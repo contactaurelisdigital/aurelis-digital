@@ -14,9 +14,13 @@ declare global {
 }
 
 /** Attaches `req.user` when a valid session cookie is present. Never rejects. */
-export function attachUser(req: Request, _res: Response, next: NextFunction) {
-  req.user = readSession(req) ?? undefined;
-  next();
+export async function attachUser(req: Request, _res: Response, next: NextFunction) {
+  try {
+    req.user = (await readSession(req)) ?? undefined;
+    next();
+  } catch (error) {
+    next(error);
+  }
 }
 
 export function requireAuth(req: Request, _res: Response, next: NextFunction) {
@@ -65,7 +69,11 @@ export function requirePermission(resource: Resource, action: Action = 'view'): 
 }
 
 /** Throws unless the caller can perform `action` on `resource`. */
-export function assertPermission(user: SessionUser | undefined, resource: Resource, action: Action = 'view'): SessionUser {
+export function assertPermission(
+  user: SessionUser | undefined,
+  resource: Resource,
+  action: Action = 'view',
+): SessionUser {
   if (!user) throw unauthorized();
   if (!can(user.role, resource, action)) throw forbidden();
   return user;

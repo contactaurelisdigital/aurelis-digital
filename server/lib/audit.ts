@@ -18,25 +18,27 @@ type AuditInput = {
  * Audit rows are append-only. No API route exposes an update or delete for
  * this table, and the audit route is read-only for CEO.
  */
-export function recordAudit(input: AuditInput) {
-  db.prepare(
-    `INSERT INTO audit_logs (actor_id, actor_name, action, entity_type, entity_id, summary, before_value, after_value, ip)
+export async function recordAudit(input: AuditInput) {
+  await db
+    .prepare(
+      `INSERT INTO audit_logs (actor_id, actor_name, action, entity_type, entity_id, summary, before_value, after_value, ip)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    input.actor?.id ?? null,
-    input.actor?.name ?? 'system',
-    input.action,
-    input.entityType ?? null,
-    input.entityId ?? null,
-    input.summary,
-    input.before === undefined ? null : JSON.stringify(input.before),
-    input.after === undefined ? null : JSON.stringify(input.after),
-    input.req ? clientIp(input.req) : null,
-  );
+    )
+    .run(
+      input.actor?.id ?? null,
+      input.actor?.name ?? 'system',
+      input.action,
+      input.entityType ?? null,
+      input.entityId ?? null,
+      input.summary,
+      input.before === undefined ? null : JSON.stringify(input.before),
+      input.after === undefined ? null : JSON.stringify(input.after),
+      input.req ? clientIp(input.req) : null,
+    );
 }
 
 /** Convenience for "field X changed from A to B" audit entries. */
-export function auditFieldChange(
+export async function auditFieldChange(
   input: Omit<AuditInput, 'summary' | 'before' | 'after'> & {
     entityLabel: string;
     field: string;
@@ -44,7 +46,7 @@ export function auditFieldChange(
     to: unknown;
   },
 ) {
-  recordAudit({
+  await recordAudit({
     ...input,
     summary: `${input.actor?.name ?? 'System'} changed ${input.entityLabel} ${input.field}: ${String(
       input.from ?? '—',

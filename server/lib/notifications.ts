@@ -20,8 +20,8 @@ type NotifyInput = {
  * purely a UX nicety, and `INSERT OR IGNORE` means a duplicate dedupe key
  * silently skips both the row and the push.
  */
-export function notify(input: NotifyInput) {
-  const info = db
+export async function notify(input: NotifyInput) {
+  const info = await db
     .prepare(
       `INSERT OR IGNORE INTO notifications (user_id, type, title, message, entity_type, entity_id, href, dedupe_key)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -39,7 +39,7 @@ export function notify(input: NotifyInput) {
 
   if (info.changes === 0) return;
 
-  const row = db
+  const row = await db
     .prepare(
       `SELECT id, type, title, message, entity_type AS entityType, entity_id AS entityId, href,
               read_at AS readAt, created_at AS createdAt
@@ -50,12 +50,12 @@ export function notify(input: NotifyInput) {
   if (row) publishNotification(input.userId, row as never);
 }
 
-export function userIdsWithRole(...roles: Role[]): number[] {
+export async function userIdsWithRole(...roles: Role[]): Promise<number[]> {
   if (roles.length === 0) return [];
   const placeholders = roles.map(() => '?').join(',');
-  const rows = db
+  const rows = (await db
     .prepare(`SELECT id FROM users WHERE active = 1 AND role IN (${placeholders})`)
-    .all(...roles) as { id: number }[];
+    .all(...roles)) as { id: number }[];
   return rows.map((row) => row.id);
 }
 
@@ -64,17 +64,25 @@ export function userIdsWithRole(...roles: Role[]): number[] {
  * keeps the read/unread state personal and lets the API filter by ownership
  * without any extra permission logic.
  */
-export function notifyRoles(roles: Role[], input: Omit<NotifyInput, 'userId'>) {
-  for (const userId of userIdsWithRole(...roles)) {
-    notify({ ...input, userId, dedupeKey: input.dedupeKey ? `${input.dedupeKey}:${userId}` : null });
+export async function notifyRoles(roles: Role[], input: Omit<NotifyInput, 'userId'>) {
+  for (const userId of await userIdsWithRole(...roles)) {
+    await notify({
+      ...input,
+      userId,
+      dedupeKey: input.dedupeKey ? `${input.dedupeKey}:${userId}` : null,
+    });
   }
 }
 
-export function notifyUsers(userIds: (number | null | undefined)[], input: Omit<NotifyInput, 'userId'>) {
+export async function notifyUsers(userIds: (number | null | undefined)[], input: Omit<NotifyInput, 'userId'>) {
   const seen = new Set<number>();
   for (const id of userIds) {
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    notify({ ...input, userId: id, dedupeKey: input.dedupeKey ? `${input.dedupeKey}:${id}` : null });
+    await notify({
+      ...input,
+      userId: id,
+      dedupeKey: input.dedupeKey ? `${input.dedupeKey}:${id}` : null,
+    });
   }
 }

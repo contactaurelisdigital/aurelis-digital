@@ -23,10 +23,15 @@ companiesRouter.get(
     const { q, limit } = listQuery.parse(req.query);
     const user = req.user!;
     const scope = companyFilter(user, 'c');
-    const search = q ? { sql: `(c.name LIKE ? OR c.industry LIKE ? OR c.location LIKE ?)`, params: [`%${q}%`, `%${q}%`, `%${q}%`] } : { sql: '1=1', params: [] };
+    const search = q
+      ? {
+          sql: `(c.name LIKE ? OR c.industry LIKE ? OR c.location LIKE ?)`,
+          params: [`%${q}%`, `%${q}%`, `%${q}%`],
+        }
+      : { sql: '1=1', params: [] };
     const filter = and(scope, search);
 
-    const rows = db
+    const rows = await db
       .prepare(
         `SELECT c.id, c.name, c.industry, c.website, c.location, c.created_at AS createdAt,
                 (SELECT COUNT(*) FROM contacts ct WHERE ct.company_id = c.id) AS contactCount,
@@ -58,19 +63,19 @@ companiesRouter.post(
     const data = parseBody(companySchema, req.body);
     const user = req.user!;
 
-    const existing = db.prepare(`SELECT id FROM companies WHERE lower(name) = lower(?)`).get(data.name) as
-      | { id: number }
-      | undefined;
-    if (existing) throw badRequest('A company with this name already exists.', { name: 'Already in the CRM.' });
+    const existing = (await db.prepare(`SELECT id FROM companies WHERE lower(name) = lower(?)`).get(data.name)) as
+      { id: number } | undefined;
+    if (existing)
+      throw badRequest('A company with this name already exists.', {
+        name: 'Already in the CRM.',
+      });
 
-    const info = db
-      .prepare(
-        `INSERT INTO companies (name, industry, website, location, notes, created_by) VALUES (?, ?, ?, ?, ?, ?)`,
-      )
+    const info = await db
+      .prepare(`INSERT INTO companies (name, industry, website, location, notes, created_by) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(data.name, data.industry ?? null, data.website ?? null, data.location ?? null, data.notes ?? null, user.id);
 
     const id = Number(info.lastInsertRowid);
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'company.created',
       entityType: 'company',
@@ -79,7 +84,9 @@ companiesRouter.post(
       req,
     });
 
-    res.status(201).json({ company: db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id) });
+    res.status(201).json({
+      company: await db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id),
+    });
   }),
 );
 
@@ -92,20 +99,22 @@ companiesRouter.get(
   handler(async (req, res) => {
     const id = idParam(req);
     const user = req.user!;
-    if (!canViewCompany(user, id)) throw notFound('Company not found.');
+    if (!(await canViewCompany(user, id))) throw notFound('Company not found.');
 
-    const company = db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id);
+    const company = await db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id);
     if (!company) throw notFound('Company not found.');
 
-    const contacts = db
-      .prepare(`SELECT id, name, designation, email, phone, is_primary AS isPrimary FROM contacts WHERE company_id = ? ORDER BY is_primary DESC, name`)
+    const contacts = await db
+      .prepare(
+        `SELECT id, name, designation, email, phone, is_primary AS isPrimary FROM contacts WHERE company_id = ? ORDER BY is_primary DESC, name`,
+      )
       .all(id);
 
     const leadScope = leadFilter(user, 'l');
     const leads =
       leadScope.sql === '1=0'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT l.id, l.reference, l.status, l.source, l.service, l.priority, l.interest_level AS interestLevel,
                       l.created_at AS createdAt, u.name AS assignedToName
@@ -120,7 +129,7 @@ companiesRouter.get(
     const projects =
       projectScope.sql === '1=0'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT p.id, p.reference, p.name, p.stage, p.status, p.progress, p.deadline
                  FROM projects p
@@ -133,7 +142,7 @@ companiesRouter.get(
     const timeline =
       activityScope.sql === '1=0'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT a.id, a.type, a.title, a.detail, a.occurred_at AS occurredAt, u.name AS actorName
                  FROM activities a
@@ -154,14 +163,16 @@ companiesRouter.patch(
   handler(async (req, res) => {
     const id = idParam(req);
     const user = req.user!;
-    if (!canViewCompany(user, id)) throw notFound('Company not found.');
+    if (!(await canViewCompany(user, id))) throw notFound('Company not found.');
     const data = parseBody(companySchema.partial(), req.body);
 
-    const before = db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    const before = (await db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id)) as
+      Record<string, unknown> | undefined;
     if (!before) throw notFound('Company not found.');
 
-    db.prepare(
-      `UPDATE companies
+    await db
+      .prepare(
+        `UPDATE companies
           SET name = COALESCE(?, name),
               industry = COALESCE(?, industry),
               website = COALESCE(?, website),
@@ -169,9 +180,17 @@ companiesRouter.patch(
               notes = COALESCE(?, notes),
               updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(data.name ?? null, data.industry ?? null, data.website ?? null, data.location ?? null, data.notes ?? null, id);
+      )
+      .run(
+        data.name ?? null,
+        data.industry ?? null,
+        data.website ?? null,
+        data.location ?? null,
+        data.notes ?? null,
+        id,
+      );
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'company.updated',
       entityType: 'company',
@@ -182,7 +201,9 @@ companiesRouter.patch(
       req,
     });
 
-    res.json({ company: db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id) });
+    res.json({
+      company: await db.prepare(`SELECT * FROM companies WHERE id = ?`).get(id),
+    });
   }),
 );
 
@@ -199,10 +220,10 @@ companiesRouter.post(
     const id = idParam(req);
     const user = req.user!;
     if (accessFor(user.role, 'companies', 'edit') === 'none') throw forbidden();
-    if (!canViewCompany(user, id)) throw notFound('Company not found.');
+    if (!(await canViewCompany(user, id))) throw notFound('Company not found.');
 
     const data = parseBody(contactSchema, req.body);
-    const contactId = findOrCreateContact({
+    const contactId = await findOrCreateContact({
       companyId: id,
       name: data.name,
       email: data.email || null,
@@ -210,7 +231,7 @@ companiesRouter.post(
       designation: data.designation ?? null,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'contact.created',
       entityType: 'contact',
@@ -219,6 +240,8 @@ companiesRouter.post(
       req,
     });
 
-    res.status(201).json({ contact: db.prepare(`SELECT * FROM contacts WHERE id = ?`).get(contactId) });
+    res.status(201).json({
+      contact: await db.prepare(`SELECT * FROM contacts WHERE id = ?`).get(contactId),
+    });
   }),
 );

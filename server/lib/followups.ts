@@ -22,12 +22,16 @@ export type LeadRow = {
   sequence_done: number;
 };
 
-export function getStrategy(strategyId: number | null): StrategyRow | null {
+export async function getStrategy(strategyId: number | null): Promise<StrategyRow | null> {
   if (strategyId) {
-    const row = db.prepare(`SELECT * FROM call_strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
+    const row = (await db.prepare(`SELECT * FROM call_strategies WHERE id = ?`).get(strategyId)) as
+      StrategyRow | undefined;
     if (row) return row;
   }
-  return (db.prepare(`SELECT * FROM call_strategies WHERE code = 'STANDARD'`).get() as StrategyRow | undefined) ?? null;
+  return (
+    ((await db.prepare(`SELECT * FROM call_strategies WHERE code = 'STANDARD'`).get()) as StrategyRow | undefined) ??
+    null
+  );
 }
 
 export function strategyIntervals(strategy: StrategyRow | null): number[] {
@@ -57,7 +61,12 @@ export function atDefaultHour(date: Date): Date {
 }
 
 export type ScheduleResult =
-  | { scheduled: true; followUpId: number; scheduledFor: string; callNumber: number }
+  | {
+      scheduled: true;
+      followUpId: number;
+      scheduledFor: string;
+      callNumber: number;
+    }
   | { scheduled: false; reason: 'SEQUENCE_COMPLETE' | 'LEAD_CLOSED' };
 
 /**
@@ -69,20 +78,25 @@ export type ScheduleResult =
  *
  * The computed date is persisted here — the client never calculates it.
  */
-export function scheduleNextCall(options: {
+export async function scheduleNextCall(options: {
   lead: LeadRow;
   completedCallNumber: number;
   completedAt: Date;
   assignedTo: number | null;
-  override?: { scheduledFor: Date; reason?: string | null; action?: NextAction; byUserId: number } | null;
-}): ScheduleResult {
+  override?: {
+    scheduledFor: Date;
+    reason?: string | null;
+    action?: NextAction;
+    byUserId: number;
+  } | null;
+}): Promise<ScheduleResult> {
   const { lead, completedCallNumber, completedAt } = options;
 
   if (['CONVERTED', 'LOST'].includes(lead.status) && !options.override) {
     return { scheduled: false, reason: 'LEAD_CLOSED' };
   }
 
-  const strategy = getStrategy(lead.strategy_id);
+  const strategy = await getStrategy(lead.strategy_id);
   const intervals = strategyIntervals(strategy);
   const gap = intervals[completedCallNumber - 1];
 
@@ -103,13 +117,13 @@ export function scheduleNextCall(options: {
   }
 
   if (!scheduledFor) {
-    db.prepare(`UPDATE leads SET sequence_done = 1, updated_at = datetime('now') WHERE id = ?`).run(lead.id);
+    await db.prepare(`UPDATE leads SET sequence_done = 1, updated_at = datetime('now') WHERE id = ?`).run(lead.id);
     return { scheduled: false, reason: 'SEQUENCE_COMPLETE' };
   }
 
   const action: NextAction = options.override?.action ?? 'CALL';
 
-  const info = db
+  const info = await db
     .prepare(
       `INSERT INTO follow_ups
          (lead_id, company_id, action, call_number, scheduled_for, original_scheduled_for, override_reason,
@@ -132,21 +146,25 @@ export function scheduleNextCall(options: {
 
   const followUpId = Number(info.lastInsertRowid);
 
-  db.prepare(
-    `INSERT INTO activities (company_id, lead_id, type, title, detail, visibility, actor_id, occurred_at)
+  await db
+    .prepare(
+      `INSERT INTO activities (company_id, lead_id, type, title, detail, visibility, actor_id, occurred_at)
      VALUES (?, ?, 'FOLLOW_UP', ?, ?, 'SALES', ?, datetime('now'))`,
-  ).run(
-    lead.company_id,
-    lead.id,
-    action === 'CALL' ? `Call #${nextCallNumber} scheduled` : `${action} follow-up scheduled`,
-    `Scheduled for ${scheduledFor.toISOString()}${
-      options.override ? ` (manual override: ${options.override.reason ?? 'no reason given'})` : ` (${strategy?.name ?? 'Standard'} cadence)`
-    }`,
-    options.override?.byUserId ?? options.assignedTo,
-  );
+    )
+    .run(
+      lead.company_id,
+      lead.id,
+      action === 'CALL' ? `Call #${nextCallNumber} scheduled` : `${action} follow-up scheduled`,
+      `Scheduled for ${scheduledFor.toISOString()}${
+        options.override
+          ? ` (manual override: ${options.override.reason ?? 'no reason given'})`
+          : ` (${strategy?.name ?? 'Standard'} cadence)`
+      }`,
+      options.override?.byUserId ?? options.assignedTo,
+    );
 
   if (options.assignedTo) {
-    notify({
+    await notify({
       userId: options.assignedTo,
       type: 'FOLLOW_UP_DUE',
       title: action === 'CALL' ? `Call #${nextCallNumber} scheduled` : 'Follow-up scheduled',
@@ -162,20 +180,25 @@ export function scheduleNextCall(options: {
     });
   }
 
-  return { scheduled: true, followUpId, scheduledFor: scheduledFor.toISOString(), callNumber: nextCallNumber };
+  return {
+    scheduled: true,
+    followUpId,
+    scheduledFor: scheduledFor.toISOString(),
+    callNumber: nextCallNumber,
+  };
 }
 
 /**
  * Turns due dates into notifications. Runs on boot and then hourly, and is safe
  * to run repeatedly thanks to the dedupe key on the notifications table.
  */
-export function sweepFollowUps() {
+export async function sweepFollowUps() {
   const today = new Date();
   const startOfDay = new Date(today.getFullYear(), today.getMonth(), today.getDate()).toISOString();
   const endOfDay = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 23, 59, 59).toISOString();
   const dayKey = startOfDay.slice(0, 10);
 
-  const due = db
+  const due = (await db
     .prepare(
       `SELECT f.id, f.action, f.call_number, f.scheduled_for, f.assigned_to, l.reference, l.id AS lead_id, c.name AS company
          FROM follow_ups f
@@ -183,7 +206,7 @@ export function sweepFollowUps() {
          JOIN companies c ON c.id = f.company_id
         WHERE f.status = 'PENDING' AND f.scheduled_for BETWEEN ? AND ?`,
     )
-    .all(startOfDay, endOfDay) as {
+    .all(startOfDay, endOfDay)) as {
     id: number;
     action: string;
     call_number: number | null;
@@ -195,9 +218,10 @@ export function sweepFollowUps() {
   }[];
 
   for (const row of due) {
-    const title = row.action === 'CALL' && row.call_number ? `Call #${row.call_number} due today` : 'Follow-up due today';
+    const title =
+      row.action === 'CALL' && row.call_number ? `Call #${row.call_number} due today` : 'Follow-up due today';
     if (row.assigned_to) {
-      notify({
+      await notify({
         userId: row.assigned_to,
         type: 'CALL_DUE',
         title,
@@ -210,7 +234,7 @@ export function sweepFollowUps() {
     }
   }
 
-  const overdue = db
+  const overdue = (await db
     .prepare(
       `SELECT f.id, f.scheduled_for, f.assigned_to, f.call_number, f.action, l.reference, c.name AS company
          FROM follow_ups f
@@ -218,7 +242,7 @@ export function sweepFollowUps() {
          JOIN companies c ON c.id = f.company_id
         WHERE f.status = 'PENDING' AND f.scheduled_for < ?`,
     )
-    .all(startOfDay) as {
+    .all(startOfDay)) as {
     id: number;
     scheduled_for: string;
     assigned_to: number | null;
@@ -229,13 +253,10 @@ export function sweepFollowUps() {
   }[];
 
   for (const row of overdue) {
-    const days = Math.max(
-      1,
-      Math.floor((Date.now() - new Date(row.scheduled_for).getTime()) / (24 * 3600 * 1000)),
-    );
+    const days = Math.max(1, Math.floor((Date.now() - new Date(row.scheduled_for).getTime()) / (24 * 3600 * 1000)));
     const message = `${row.company} (${row.reference}) — ${days} day${days === 1 ? '' : 's'} overdue`;
     if (row.assigned_to) {
-      notify({
+      await notify({
         userId: row.assigned_to,
         type: 'FOLLOW_UP_OVERDUE',
         title: 'Follow-up overdue',
@@ -248,7 +269,7 @@ export function sweepFollowUps() {
     }
     // The CEO only needs to hear about things that have slipped badly.
     if (days >= 3) {
-      notifyRoles(['CEO'], {
+      await notifyRoles(['CEO'], {
         type: 'FOLLOW_UP_OVERDUE',
         title: 'Follow-up overdue',
         message,
@@ -260,30 +281,36 @@ export function sweepFollowUps() {
     }
   }
 
-  sweepProjectDeadlines(dayKey);
-  sweepMeetings(dayKey);
+  await sweepProjectDeadlines(dayKey);
+  await sweepMeetings(dayKey);
 }
 
-function sweepProjectDeadlines(dayKey: string) {
-  const rows = db
+async function sweepProjectDeadlines(dayKey: string) {
+  const rows = (await db
     .prepare(
       `SELECT p.id, p.name, p.deadline, p.owner_id, p.progress
          FROM projects p
         WHERE p.status = 'ACTIVE' AND p.deadline IS NOT NULL
           AND date(p.deadline) <= date('now', '+3 day')`,
     )
-    .all() as { id: number; name: string; deadline: string; owner_id: number | null; progress: number }[];
+    .all()) as {
+    id: number;
+    name: string;
+    deadline: string;
+    owner_id: number | null;
+    progress: number;
+  }[];
 
   for (const row of rows) {
     const overdue = new Date(row.deadline).getTime() < Date.now();
-    const members = db
-      .prepare(`SELECT user_id FROM project_members WHERE project_id = ?`)
-      .all(row.id) as { user_id: number }[];
+    const members = (await db.prepare(`SELECT user_id FROM project_members WHERE project_id = ?`).all(row.id)) as {
+      user_id: number;
+    }[];
     const audience = new Set<number>(members.map((m) => m.user_id));
     if (row.owner_id) audience.add(row.owner_id);
 
     for (const userId of audience) {
-      notify({
+      await notify({
         userId,
         type: overdue ? 'PROJECT_DELAYED' : 'DEADLINE_APPROACHING',
         title: overdue ? `${row.name} is past deadline` : `${row.name} deadline approaching`,
@@ -296,7 +323,7 @@ function sweepProjectDeadlines(dayKey: string) {
     }
 
     if (overdue) {
-      notifyRoles(['CEO'], {
+      await notifyRoles(['CEO'], {
         type: 'PROJECT_DELAYED',
         title: `${row.name} is past deadline`,
         message: `Progress ${row.progress}%`,
@@ -309,19 +336,25 @@ function sweepProjectDeadlines(dayKey: string) {
   }
 }
 
-function sweepMeetings(dayKey: string) {
-  const rows = db
+async function sweepMeetings(dayKey: string) {
+  const rows = (await db
     .prepare(
       `SELECT m.id, m.title, m.scheduled_for, m.owner_id, c.name AS company
          FROM meetings m
          JOIN companies c ON c.id = m.company_id
         WHERE m.status = 'SCHEDULED' AND date(m.scheduled_for) = date('now')`,
     )
-    .all() as { id: number; title: string; scheduled_for: string; owner_id: number | null; company: string }[];
+    .all()) as {
+    id: number;
+    title: string;
+    scheduled_for: string;
+    owner_id: number | null;
+    company: string;
+  }[];
 
   for (const row of rows) {
     if (!row.owner_id) continue;
-    notify({
+    await notify({
       userId: row.owner_id,
       type: 'MEETING_UPCOMING',
       title: 'Meeting today',

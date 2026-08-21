@@ -1,35 +1,21 @@
-# Aurelis OS — backend only.
-#
-# The frontend stays on Cloudflare Pages, so this service runs the Express API
-# alone: no `npm run build`, and SERVE_STATIC=false so the SPA fallback never
-# mounts. Everything else (SQLite, auth, CSRF, SSE, the follow-up scheduler)
-# runs exactly as it does locally.
-#
-# The disk is required, not optional: Render's free instances use ephemeral
-# storage, so the SQLite file would be wiped on every deploy and restart.
-# `plan: starter` is the cheapest tier that supports one.
+# Aurelis OS — free backend service. Durable data lives in Supabase Postgres;
+# the frontend remains on Cloudflare Pages.
 
 services:
   - type: web
     name: aurelis-os-api
     runtime: node
-    plan: starter
+    plan: free
     region: singapore
     buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /api/health
 
-    disk:
-      name: aurelis-data
-      mountPath: /var/data
-      sizeGB: 1
-
     envVars:
-      # Must point inside the mounted disk above, or data is lost on redeploy.
       - key: DATABASE_URL
-        value: file:/var/data/aurelis.sqlite
+        sync: false
       - key: NODE_VERSION
-        value: "20"
+        value: "22"
       # API-only: there is no dist/ in this service.
       - key: SERVE_STATIC
         value: "false"

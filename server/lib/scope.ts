@@ -139,7 +139,10 @@ export function activityVisibilityFilter(user: SessionUser, alias = 'a'): SqlFil
       return { sql: `${alias}.visibility IN ('SALES','SHARED')`, params: [] };
     case 'TECHNICAL':
     case 'KNOWLEDGE':
-      return { sql: `${alias}.visibility IN ('DELIVERY','SHARED')`, params: [] };
+      return {
+        sql: `${alias}.visibility IN ('DELIVERY','SHARED')`,
+        params: [],
+      };
     default:
       return DENY_ALL;
   }
@@ -157,9 +160,9 @@ export function and(...filters: SqlFilter[]): SqlFilter {
  * Single-row guards                                                   *
  * ------------------------------------------------------------------ */
 
-function existsWithFilter(table: string, alias: string, id: number, filter: SqlFilter): boolean {
+async function existsWithFilter(table: string, alias: string, id: number, filter: SqlFilter): Promise<boolean> {
   if (filter.sql === '1=0') return false;
-  const row = db
+  const row = await db
     .prepare(`SELECT 1 FROM ${table} ${alias} WHERE ${alias}.id = ? AND ${filter.sql}`)
     .get(id, ...filter.params);
   return Boolean(row);
@@ -178,16 +181,16 @@ export const canViewCompany = (user: SessionUser, companyId: number) =>
   existsWithFilter('companies', 'c', companyId, companyFilter(user));
 
 /** Editing a lead requires an edit-level grant *and* the row to be in scope. */
-export function assertCanEditLead(user: SessionUser, leadId: number) {
+export async function assertCanEditLead(user: SessionUser, leadId: number) {
   const access = accessFor(user.role, 'leads', 'edit');
   if (access === 'none') throw forbidden();
-  if (access !== 'full' && !canViewLead(user, leadId)) throw forbidden();
+  if (access !== 'full' && !(await canViewLead(user, leadId))) throw forbidden();
 }
 
-export function assertCanEditProject(user: SessionUser, projectId: number) {
+export async function assertCanEditProject(user: SessionUser, projectId: number) {
   const access = accessFor(user.role, 'projects', 'edit');
   if (access === 'none' || access === 'limited') throw forbidden();
-  if (access !== 'full' && !canViewProject(user, projectId)) throw forbidden();
+  if (access !== 'full' && !(await canViewProject(user, projectId))) throw forbidden();
 }
 
 /* ------------------------------------------------------------------ *
@@ -195,7 +198,15 @@ export function assertCanEditProject(user: SessionUser, projectId: number) {
  * ------------------------------------------------------------------ */
 
 const SALES_HIDDEN_PROJECT_FIELDS = ['description', 'stage', 'progress', 'owner', 'team', 'requirements', 'tasks'];
-const REVENUE_FIELDS = ['contractValue', 'value', 'budget', 'estimatedValue', 'pipelineValue', 'amountPaid', 'amountPending'];
+const REVENUE_FIELDS = [
+  'contractValue',
+  'value',
+  'budget',
+  'estimatedValue',
+  'pipelineValue',
+  'amountPaid',
+  'amountPending',
+];
 
 /**
  * Applies the `limited` access band. Redaction happens on the server so the

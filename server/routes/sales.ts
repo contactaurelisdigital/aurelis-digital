@@ -45,22 +45,36 @@ followUpsRouter.get(
   '/',
   handler(async (req, res) => {
     const user = req.user!;
-    const tab = z.enum(['today', 'upcoming', 'overdue', 'completed', 'all']).default('all').parse(req.query.tab ?? 'all');
+    const tab = z
+      .enum(['today', 'upcoming', 'overdue', 'completed', 'all'])
+      .default('all')
+      .parse(req.query.tab ?? 'all');
     const scope = followUpFilter(user, 'f');
 
     const bands: Record<string, { sql: string; params: unknown[] }> = {
-      today: { sql: `f.status = 'PENDING' AND date(f.scheduled_for) = date('now')`, params: [] },
-      upcoming: { sql: `f.status = 'PENDING' AND date(f.scheduled_for) > date('now')`, params: [] },
-      overdue: { sql: `f.status = 'PENDING' AND date(f.scheduled_for) < date('now')`, params: [] },
+      today: {
+        sql: `f.status = 'PENDING' AND date(f.scheduled_for) = date('now')`,
+        params: [],
+      },
+      upcoming: {
+        sql: `f.status = 'PENDING' AND date(f.scheduled_for) > date('now')`,
+        params: [],
+      },
+      overdue: {
+        sql: `f.status = 'PENDING' AND date(f.scheduled_for) < date('now')`,
+        params: [],
+      },
       completed: { sql: `f.status = 'COMPLETED'`, params: [] },
       all: { sql: `1=1`, params: [] },
     };
 
     const filter = and(scope, bands[tab]);
     const order = tab === 'completed' ? 'f.completed_at DESC' : 'f.scheduled_for ASC';
-    const followUps = db.prepare(`${FOLLOW_UP_SELECT} WHERE ${filter.sql} ORDER BY ${order} LIMIT 300`).all(...filter.params);
+    const followUps = await db
+      .prepare(`${FOLLOW_UP_SELECT} WHERE ${filter.sql} ORDER BY ${order} LIMIT 300`)
+      .all(...filter.params);
 
-    const counts = db
+    const counts = await db
       .prepare(
         `SELECT
            SUM(CASE WHEN f.status = 'PENDING' AND date(f.scheduled_for) = date('now') THEN 1 ELSE 0 END) AS today,
@@ -75,10 +89,8 @@ followUpsRouter.get(
   }),
 );
 
-function loadFollowUpInScope(userId: number, id: number, scopeSql: string, params: unknown[]) {
-  return db
-    .prepare(`SELECT f.* FROM follow_ups f WHERE f.id = ? AND ${scopeSql}`)
-    .get(id, ...params) as
+async function loadFollowUpInScope(userId: number, id: number, scopeSql: string, params: unknown[]) {
+  return (await db.prepare(`SELECT f.* FROM follow_ups f WHERE f.id = ? AND ${scopeSql}`).get(id, ...params)) as
     | {
         id: number;
         lead_id: number;
@@ -110,30 +122,32 @@ followUpsRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     const scope = followUpFilter(user, 'f');
-    const followUp = loadFollowUpInScope(user.id, id, scope.sql, scope.params);
+    const followUp = await loadFollowUpInScope(user.id, id, scope.sql, scope.params);
     if (!followUp) throw notFound('Follow-up not found.');
     if (followUp.status !== 'PENDING') throw badRequest('Only pending follow-ups can be rescheduled.');
 
     const data = parseBody(overrideSchema, req.body);
     const original = followUp.original_scheduled_for ?? followUp.scheduled_for;
 
-    db.prepare(
-      `UPDATE follow_ups
+    await db
+      .prepare(
+        `UPDATE follow_ups
           SET scheduled_for = ?, original_scheduled_for = ?, override_reason = ?,
               overridden_by = ?, overridden_at = datetime('now'), auto_generated = 0,
               action = COALESCE(?, action), notes = COALESCE(?, notes), updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(
-      new Date(data.scheduledFor).toISOString(),
-      original,
-      data.reason,
-      user.id,
-      data.action ?? null,
-      data.notes || null,
-      id,
-    );
+      )
+      .run(
+        new Date(data.scheduledFor).toISOString(),
+        original,
+        data.reason,
+        user.id,
+        data.action ?? null,
+        data.notes || null,
+        id,
+      );
 
-    logActivity({
+    await logActivity({
       companyId: followUp.company_id,
       leadId: followUp.lead_id,
       type: 'FOLLOW_UP',
@@ -143,7 +157,7 @@ followUpsRouter.patch(
       actorId: user.id,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'followup.overridden',
       entityType: 'follow_up',
@@ -154,11 +168,15 @@ followUpsRouter.patch(
       req,
     });
 
-    res.json({ followUp: db.prepare(`${FOLLOW_UP_SELECT} WHERE f.id = ?`).get(id) });
+    res.json({
+      followUp: await db.prepare(`${FOLLOW_UP_SELECT} WHERE f.id = ?`).get(id),
+    });
   }),
 );
 
-const completeSchema = z.object({ notes: z.string().trim().max(2000).optional().or(z.literal('')) });
+const completeSchema = z.object({
+  notes: z.string().trim().max(2000).optional().or(z.literal('')),
+});
 
 /** For non-call actions (email/WhatsApp/proposal) that need no call documentation. */
 followUpsRouter.post(
@@ -168,20 +186,22 @@ followUpsRouter.post(
     const user = req.user!;
     const id = idParam(req);
     const scope = followUpFilter(user, 'f');
-    const followUp = loadFollowUpInScope(user.id, id, scope.sql, scope.params);
+    const followUp = await loadFollowUpInScope(user.id, id, scope.sql, scope.params);
     if (!followUp) throw notFound('Follow-up not found.');
     if (followUp.action === 'CALL') {
       throw badRequest('Calls are completed through the call documentation form so the next call can be scheduled.');
     }
     const { notes } = parseBody(completeSchema, req.body);
 
-    db.prepare(
-      `UPDATE follow_ups SET status = 'COMPLETED', completed_at = datetime('now'), completed_by = ?,
+    await db
+      .prepare(
+        `UPDATE follow_ups SET status = 'COMPLETED', completed_at = datetime('now'), completed_by = ?,
               notes = COALESCE(?, notes), updated_at = datetime('now')
         WHERE id = ? AND status = 'PENDING'`,
-    ).run(user.id, notes || null, id);
+      )
+      .run(user.id, notes || null, id);
 
-    logActivity({
+    await logActivity({
       companyId: followUp.company_id,
       leadId: followUp.lead_id,
       type: followUp.action === 'EMAIL' ? 'EMAIL' : followUp.action === 'WHATSAPP' ? 'WHATSAPP' : 'FOLLOW_UP',
@@ -191,7 +211,7 @@ followUpsRouter.post(
       actorId: user.id,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'followup.completed',
       entityType: 'follow_up',
@@ -217,14 +237,21 @@ followUpsRouter.post(
   handler(async (req, res) => {
     const user = req.user!;
     const data = parseBody(manualFollowUpSchema, req.body);
-    if (!canViewLead(user, data.leadId)) throw notFound('Lead not found.');
+    if (!(await canViewLead(user, data.leadId))) throw notFound('Lead not found.');
 
-    const lead = db.prepare(`SELECT id, company_id, assigned_to, call_count FROM leads WHERE id = ?`).get(data.leadId) as
-      | { id: number; company_id: number; assigned_to: number | null; call_count: number }
+    const lead = (await db
+      .prepare(`SELECT id, company_id, assigned_to, call_count FROM leads WHERE id = ?`)
+      .get(data.leadId)) as
+      | {
+          id: number;
+          company_id: number;
+          assigned_to: number | null;
+          call_count: number;
+        }
       | undefined;
     if (!lead) throw notFound('Lead not found.');
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO follow_ups (lead_id, company_id, action, call_number, scheduled_for, status, auto_generated, notes, assigned_to)
          VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)`,
@@ -239,7 +266,9 @@ followUpsRouter.post(
         lead.assigned_to ?? user.id,
       );
 
-    res.status(201).json({ followUp: db.prepare(`${FOLLOW_UP_SELECT} WHERE f.id = ?`).get(Number(info.lastInsertRowid)) });
+    res.status(201).json({
+      followUp: await db.prepare(`${FOLLOW_UP_SELECT} WHERE f.id = ?`).get(Number(info.lastInsertRowid)),
+    });
   }),
 );
 
@@ -257,7 +286,7 @@ pipelineRouter.get(
     const scope = leadFilter(user, 'l');
     const showValue = accessFor(user.role, 'revenue', 'view') !== 'none';
 
-    const rows = db
+    const rows = (await db
       .prepare(
         `SELECT l.id, l.reference, l.status, l.priority, l.interest_level AS interestLevel,
                 l.estimated_value AS estimatedValue, l.updated_at AS updatedAt,
@@ -269,7 +298,7 @@ pipelineRouter.get(
           WHERE ${scope.sql}
           ORDER BY l.updated_at DESC`,
       )
-      .all(...scope.params) as Record<string, unknown>[];
+      .all(...scope.params)) as Record<string, unknown>[];
 
     const stages = LEAD_STATUSES.map((status) => ({
       status,
@@ -282,7 +311,10 @@ pipelineRouter.get(
       .filter((row) => OPEN_LEAD_STATUSES.includes(row.status as never))
       .reduce((sum, row) => sum + Number(row.estimatedValue ?? 0), 0);
 
-    res.json({ stages, totals: { open: rows.length, openValue: showValue ? openValue : null } });
+    res.json({
+      stages,
+      totals: { open: rows.length, openValue: showValue ? openValue : null },
+    });
   }),
 );
 
@@ -307,7 +339,7 @@ meetingsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const scope = meetingFilter(user, 'm');
-    const meetings = db
+    const meetings = await db
       .prepare(`${MEETING_SELECT} WHERE ${scope.sql} ORDER BY m.scheduled_for DESC LIMIT 200`)
       .all(...scope.params);
     res.json({ meetings });
@@ -331,9 +363,9 @@ meetingsRouter.post(
   handler(async (req, res) => {
     const user = req.user!;
     const data = parseBody(meetingSchema, req.body);
-    if (data.leadId && !canViewLead(user, data.leadId)) throw forbidden();
+    if (data.leadId && !(await canViewLead(user, data.leadId))) throw forbidden();
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO meetings (company_id, lead_id, title, scheduled_for, duration_min, location, agenda, visibility, owner_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -351,7 +383,7 @@ meetingsRouter.post(
       );
 
     const id = Number(info.lastInsertRowid);
-    logActivity({
+    await logActivity({
       companyId: data.companyId,
       leadId: data.leadId ?? null,
       type: 'MEETING',
@@ -361,7 +393,7 @@ meetingsRouter.post(
       actorId: user.id,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'meeting.created',
       entityType: 'meeting',
@@ -370,7 +402,9 @@ meetingsRouter.post(
       req,
     });
 
-    res.status(201).json({ meeting: db.prepare(`${MEETING_SELECT} WHERE m.id = ?`).get(id) });
+    res.status(201).json({
+      meeting: await db.prepare(`${MEETING_SELECT} WHERE m.id = ?`).get(id),
+    });
   }),
 );
 
@@ -387,20 +421,35 @@ meetingsRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     const scope = meetingFilter(user, 'm');
-    const existing = db.prepare(`SELECT m.* FROM meetings m WHERE m.id = ? AND ${scope.sql}`).get(id, ...scope.params) as
-      | { id: number; company_id: number; lead_id: number | null; title: string; status: string }
+    const existing = (await db
+      .prepare(`SELECT m.* FROM meetings m WHERE m.id = ? AND ${scope.sql}`)
+      .get(id, ...scope.params)) as
+      | {
+          id: number;
+          company_id: number;
+          lead_id: number | null;
+          title: string;
+          status: string;
+        }
       | undefined;
     if (!existing) throw notFound('Meeting not found.');
 
     const data = parseBody(meetingUpdateSchema, req.body);
-    db.prepare(
-      `UPDATE meetings SET status = COALESCE(?, status), notes = COALESCE(?, notes),
+    await db
+      .prepare(
+        `UPDATE meetings SET status = COALESCE(?, status), notes = COALESCE(?, notes),
               scheduled_for = COALESCE(?, scheduled_for), updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(data.status ?? null, data.notes || null, data.scheduledFor ? new Date(data.scheduledFor).toISOString() : null, id);
+      )
+      .run(
+        data.status ?? null,
+        data.notes || null,
+        data.scheduledFor ? new Date(data.scheduledFor).toISOString() : null,
+        id,
+      );
 
     if (data.notes) {
-      logActivity({
+      await logActivity({
         companyId: existing.company_id,
         leadId: existing.lead_id,
         type: 'MEETING',
@@ -411,7 +460,7 @@ meetingsRouter.patch(
       });
     }
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'meeting.updated',
       entityType: 'meeting',
@@ -420,7 +469,9 @@ meetingsRouter.patch(
       req,
     });
 
-    res.json({ meeting: db.prepare(`${MEETING_SELECT} WHERE m.id = ?`).get(id) });
+    res.json({
+      meeting: await db.prepare(`${MEETING_SELECT} WHERE m.id = ?`).get(id),
+    });
   }),
 );
 
@@ -436,7 +487,7 @@ proposalsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const scope = leadFilter(user, 'l');
-    const proposals = db
+    const proposals = await db
       .prepare(
         `SELECT p.id, p.reference, p.title, p.summary, p.value, p.status, p.sent_at AS sentAt,
                 p.decided_at AS decidedAt, p.lead_id AS leadId, l.reference AS leadReference, c.name AS companyName
@@ -465,16 +516,16 @@ proposalsRouter.post(
   handler(async (req, res) => {
     const user = req.user!;
     const data = parseBody(proposalSchema, req.body);
-    if (!canViewLead(user, data.leadId)) throw notFound('Lead not found.');
+    if (!(await canViewLead(user, data.leadId))) throw notFound('Lead not found.');
 
-    const lead = db.prepare(`SELECT id, company_id, reference FROM leads WHERE id = ?`).get(data.leadId) as {
+    const lead = (await db.prepare(`SELECT id, company_id, reference FROM leads WHERE id = ?`).get(data.leadId)) as {
       id: number;
       company_id: number;
       reference: string;
     };
 
-    const reference = nextReference('PR');
-    const info = db
+    const reference = await nextReference('PR');
+    const info = await db
       .prepare(
         `INSERT INTO proposals (reference, lead_id, company_id, title, summary, value, status, sent_at, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -492,10 +543,14 @@ proposalsRouter.post(
       );
 
     if (data.status === 'SENT') {
-      db.prepare(`UPDATE leads SET status = 'PROPOSAL', updated_at = datetime('now') WHERE id = ? AND status NOT IN ('CONVERTED','LOST')`).run(lead.id);
+      await db
+        .prepare(
+          `UPDATE leads SET status = 'PROPOSAL', updated_at = datetime('now') WHERE id = ? AND status NOT IN ('CONVERTED','LOST')`,
+        )
+        .run(lead.id);
     }
 
-    logActivity({
+    await logActivity({
       companyId: lead.company_id,
       leadId: lead.id,
       type: 'PROPOSAL',
@@ -505,7 +560,7 @@ proposalsRouter.post(
       actorId: user.id,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'proposal.created',
       entityType: 'proposal',
@@ -525,26 +580,48 @@ proposalsRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     const scope = leadFilter(user, 'l');
-    const existing = db
+    const existing = (await db
       .prepare(`SELECT p.* FROM proposals p JOIN leads l ON l.id = p.lead_id WHERE p.id = ? AND ${scope.sql}`)
-      .get(id, ...scope.params) as { id: number; lead_id: number; company_id: number; reference: string; status: string } | undefined;
+      .get(id, ...scope.params)) as
+      | {
+          id: number;
+          lead_id: number;
+          company_id: number;
+          reference: string;
+          status: string;
+        }
+      | undefined;
     if (!existing) throw notFound('Proposal not found.');
 
     const data = parseBody(proposalSchema.partial().omit({ leadId: true }), req.body);
     const decided = data.status === 'ACCEPTED' || data.status === 'REJECTED';
 
-    db.prepare(
-      `UPDATE proposals SET title = COALESCE(?, title), summary = COALESCE(?, summary),
+    await db
+      .prepare(
+        `UPDATE proposals SET title = COALESCE(?, title), summary = COALESCE(?, summary),
               value = COALESCE(?, value), status = COALESCE(?, status),
               sent_at = CASE WHEN ? = 'SENT' AND sent_at IS NULL THEN datetime('now') ELSE sent_at END,
               decided_at = CASE WHEN ? THEN datetime('now') ELSE decided_at END,
               updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(data.title ?? null, data.summary || null, data.value ?? null, data.status ?? null, data.status ?? '', decided ? 1 : 0, id);
+      )
+      .run(
+        data.title ?? null,
+        data.summary || null,
+        data.value ?? null,
+        data.status ?? null,
+        data.status ?? '',
+        decided ? 1 : 0,
+        id,
+      );
 
     if (data.status === 'ACCEPTED') {
-      db.prepare(`UPDATE leads SET status = 'NEGOTIATION', updated_at = datetime('now') WHERE id = ? AND status NOT IN ('CONVERTED','LOST')`).run(existing.lead_id);
-      notifyRoles(['CEO'], {
+      await db
+        .prepare(
+          `UPDATE leads SET status = 'NEGOTIATION', updated_at = datetime('now') WHERE id = ? AND status NOT IN ('CONVERTED','LOST')`,
+        )
+        .run(existing.lead_id);
+      await notifyRoles(['CEO'], {
         type: 'SYSTEM',
         title: 'Proposal accepted',
         message: existing.reference,
@@ -554,7 +631,7 @@ proposalsRouter.patch(
       });
     }
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'proposal.updated',
       entityType: 'proposal',
@@ -578,7 +655,11 @@ strategiesRouter.get(
   '/',
   handler(async (_req, res) => {
     const strategies = (
-      db.prepare(`SELECT id, code, name, description, intervals, active FROM call_strategies WHERE active = 1 ORDER BY id`).all() as {
+      (await db
+        .prepare(
+          `SELECT id, code, name, description, intervals, active FROM call_strategies WHERE active = 1 ORDER BY id`,
+        )
+        .all()) as {
         id: number;
         code: string;
         name: string;
@@ -586,13 +667,19 @@ strategiesRouter.get(
         intervals: string;
         active: number;
       }[]
-    ).map((row) => ({ ...row, intervals: JSON.parse(row.intervals) as number[] }));
+    ).map((row) => ({
+      ...row,
+      intervals: JSON.parse(row.intervals) as number[],
+    }));
     res.json({ strategies });
   }),
 );
 
 const strategySchema = z.object({
-  code: z.string().trim().regex(/^[A-Z0-9_]{3,30}$/, 'Use uppercase letters, numbers and underscores.'),
+  code: z
+    .string()
+    .trim()
+    .regex(/^[A-Z0-9_]{3,30}$/, 'Use uppercase letters, numbers and underscores.'),
   name: z.string().trim().min(2).max(80),
   description: z.string().trim().max(400).optional().or(z.literal('')),
   intervals: z.array(z.coerce.number().int().min(1).max(365)).min(1, 'Add at least one interval.').max(10),
@@ -607,14 +694,17 @@ strategiesRouter.post(
       throw forbidden('Only the CEO can configure call strategies.');
     }
     const data = parseBody(strategySchema, req.body);
-    const existing = db.prepare(`SELECT id FROM call_strategies WHERE code = ?`).get(data.code);
-    if (existing) throw badRequest('A strategy with this code already exists.', { code: 'Already in use.' });
+    const existing = await db.prepare(`SELECT id FROM call_strategies WHERE code = ?`).get(data.code);
+    if (existing)
+      throw badRequest('A strategy with this code already exists.', {
+        code: 'Already in use.',
+      });
 
-    const info = db
+    const info = await db
       .prepare(`INSERT INTO call_strategies (code, name, description, intervals) VALUES (?, ?, ?, ?)`)
       .run(data.code, data.name, data.description || null, JSON.stringify(data.intervals));
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'strategy.created',
       entityType: 'call_strategy',
