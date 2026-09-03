@@ -6,77 +6,78 @@ import type { ActivityType, ActivityVisibility } from '../../shared/types';
  * Companies are the central CRM entity and must be reusable: two leads from the
  * same business have to land on the same company record.
  */
-export function findOrCreateCompany(input: {
+export async function findOrCreateCompany(input: {
   name: string;
   industry?: string | null;
   website?: string | null;
   location?: string | null;
   createdBy?: number | null;
-}): number {
+}): Promise<number> {
   const name = input.name.trim();
-  const existing = db
-    .prepare(`SELECT id FROM companies WHERE lower(name) = lower(?) LIMIT 1`)
-    .get(name) as { id: number } | undefined;
+  const existing = (await db.prepare(`SELECT id FROM companies WHERE lower(name) = lower(?) LIMIT 1`).get(name)) as
+    { id: number } | undefined;
 
   if (existing) {
     // Backfill blanks without overwriting curated data.
-    db.prepare(
-      `UPDATE companies
+    await db
+      .prepare(
+        `UPDATE companies
           SET industry = COALESCE(industry, ?),
               website  = COALESCE(website, ?),
               location = COALESCE(location, ?),
               updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(input.industry ?? null, input.website ?? null, input.location ?? null, existing.id);
+      )
+      .run(input.industry ?? null, input.website ?? null, input.location ?? null, existing.id);
     return existing.id;
   }
 
-  const info = db
-    .prepare(
-      `INSERT INTO companies (name, industry, website, location, created_by) VALUES (?, ?, ?, ?, ?)`,
-    )
+  const info = await db
+    .prepare(`INSERT INTO companies (name, industry, website, location, created_by) VALUES (?, ?, ?, ?, ?)`)
     .run(name, input.industry ?? null, input.website ?? null, input.location ?? null, input.createdBy ?? null);
   return Number(info.lastInsertRowid);
 }
 
-export function findOrCreateContact(input: {
+export async function findOrCreateContact(input: {
   companyId: number;
   name: string;
   email?: string | null;
   phone?: string | null;
   designation?: string | null;
-}): number {
+}): Promise<number> {
   const email = input.email?.trim() || null;
   const phone = input.phone?.trim() || null;
 
-  const existing = db
+  const existing = (await db
     .prepare(
       `SELECT id FROM contacts
         WHERE company_id = ?
-          AND ( (? IS NOT NULL AND lower(email) = lower(?))
-             OR (? IS NOT NULL AND phone = ?)
+          AND ( (?::text IS NOT NULL AND lower(email) = lower(?))
+             OR (?::text IS NOT NULL AND phone = ?)
              OR lower(name) = lower(?) )
         LIMIT 1`,
     )
-    .get(input.companyId, email, email, phone, phone, input.name.trim()) as { id: number } | undefined;
+    .get(input.companyId, email, email, phone, phone, input.name.trim())) as { id: number } | undefined;
 
   if (existing) {
-    db.prepare(
-      `UPDATE contacts
+    await db
+      .prepare(
+        `UPDATE contacts
           SET email = COALESCE(email, ?),
               phone = COALESCE(phone, ?),
               designation = COALESCE(designation, ?),
               updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(email, phone, input.designation ?? null, existing.id);
+      )
+      .run(email, phone, input.designation ?? null, existing.id);
     return existing.id;
   }
 
-  const hasPrimary = db
+  const hasPrimary = await db
     .prepare(`SELECT 1 FROM contacts WHERE company_id = ? AND is_primary = 1`)
     .get(input.companyId);
 
-  const info = db
+  const info = await db
     .prepare(
       `INSERT INTO contacts (company_id, name, designation, email, phone, is_primary)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -85,7 +86,7 @@ export function findOrCreateContact(input: {
   return Number(info.lastInsertRowid);
 }
 
-export function createLead(input: {
+export async function createLead(input: {
   companyId: number;
   contactId?: number | null;
   source: string;
@@ -98,9 +99,9 @@ export function createLead(input: {
   strategyId?: number | null;
   notes?: string | null;
   createdBy?: number | null;
-}): { id: number; reference: string } {
-  const reference = nextReference('LD');
-  const info = db
+}): Promise<{ id: number; reference: string }> {
+  const reference = await nextReference('LD');
+  const info = await db
     .prepare(
       `INSERT INTO leads
          (reference, company_id, contact_id, source, service, budget, estimated_value, status, priority,
@@ -126,7 +127,7 @@ export function createLead(input: {
   return { id: Number(info.lastInsertRowid), reference };
 }
 
-export function logActivity(input: {
+export async function logActivity(input: {
   companyId?: number | null;
   leadId?: number | null;
   clientId?: number | null;
@@ -138,26 +139,28 @@ export function logActivity(input: {
   actorId?: number | null;
   occurredAt?: string;
 }) {
-  db.prepare(
-    `INSERT INTO activities (company_id, lead_id, client_id, project_id, type, title, detail, visibility, actor_id, occurred_at)
+  await db
+    .prepare(
+      `INSERT INTO activities (company_id, lead_id, client_id, project_id, type, title, detail, visibility, actor_id, occurred_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))`,
-  ).run(
-    input.companyId ?? null,
-    input.leadId ?? null,
-    input.clientId ?? null,
-    input.projectId ?? null,
-    input.type,
-    input.title,
-    input.detail ?? null,
-    input.visibility ?? 'SHARED',
-    input.actorId ?? null,
-    input.occurredAt ?? null,
-  );
+    )
+    .run(
+      input.companyId ?? null,
+      input.leadId ?? null,
+      input.clientId ?? null,
+      input.projectId ?? null,
+      input.type,
+      input.title,
+      input.detail ?? null,
+      input.visibility ?? 'SHARED',
+      input.actorId ?? null,
+      input.occurredAt ?? null,
+    );
 }
 
 /** Round-robin assignment across active sales users; CEO picks up the slack. */
-export function pickSalesOwner(): number | null {
-  const row = db
+export async function pickSalesOwner(): Promise<number | null> {
+  const row = (await db
     .prepare(
       `SELECT u.id
          FROM users u
@@ -167,16 +170,15 @@ export function pickSalesOwner(): number | null {
         ORDER BY COUNT(l.id) ASC, u.id ASC
         LIMIT 1`,
     )
-    .get() as { id: number } | undefined;
+    .get()) as { id: number } | undefined;
   return row?.id ?? null;
 }
 
-export function defaultStrategyId(): number | null {
-  const setting = db.prepare(`SELECT value FROM settings WHERE key = 'default_call_strategy'`).get() as
-    | { value: string }
-    | undefined;
-  const row = db
+export async function defaultStrategyId(): Promise<number | null> {
+  const setting = (await db.prepare(`SELECT value FROM settings WHERE key = 'default_call_strategy'`).get()) as
+    { value: string } | undefined;
+  const row = (await db
     .prepare(`SELECT id FROM call_strategies WHERE code = ? AND active = 1`)
-    .get(setting?.value ?? 'STANDARD') as { id: number } | undefined;
+    .get(setting?.value ?? 'STANDARD')) as { id: number } | undefined;
   return row?.id ?? null;
 }

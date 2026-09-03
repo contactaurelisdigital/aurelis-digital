@@ -47,7 +47,10 @@ documentsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const filters = [documentFilter(user, 'd')];
-    if (typeof req.query.category === 'string' && (DOCUMENT_CATEGORIES as readonly string[]).includes(req.query.category)) {
+    if (
+      typeof req.query.category === 'string' &&
+      (DOCUMENT_CATEGORIES as readonly string[]).includes(req.query.category)
+    ) {
       filters.push({ sql: `d.category = ?`, params: [req.query.category] });
     }
     if (typeof req.query.q === 'string' && req.query.q.trim()) {
@@ -57,7 +60,9 @@ documentsRouter.get(
       });
     }
     const filter = and(...filters);
-    const documents = db.prepare(`${DOCUMENT_SELECT} WHERE ${filter.sql} ORDER BY d.created_at DESC LIMIT 200`).all(...filter.params);
+    const documents = await db
+      .prepare(`${DOCUMENT_SELECT} WHERE ${filter.sql} ORDER BY d.created_at DESC LIMIT 200`)
+      .all(...filter.params);
     res.json({ documents, categories: DOCUMENT_CATEGORIES });
   }),
 );
@@ -82,11 +87,11 @@ documentsRouter.post(
     const data = parseBody(documentSchema, req.body);
 
     // A document can only be filed against records the author can already see.
-    if (data.companyId && !canViewCompany(user, data.companyId)) throw forbidden('Unknown company.');
-    if (data.clientId && !canViewClient(user, data.clientId)) throw forbidden('Unknown client.');
-    if (data.projectId && !canViewProject(user, data.projectId)) throw forbidden('Unknown project.');
+    if (data.companyId && !(await canViewCompany(user, data.companyId))) throw forbidden('Unknown company.');
+    if (data.clientId && !(await canViewClient(user, data.clientId))) throw forbidden('Unknown client.');
+    if (data.projectId && !(await canViewProject(user, data.projectId))) throw forbidden('Unknown project.');
 
-    const info = db
+    const info = await db
       .prepare(
         `INSERT INTO documents (title, category, summary, body, company_id, client_id, project_id, external_url, visibility, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -104,7 +109,7 @@ documentsRouter.post(
         user.id,
       );
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'document.created',
       entityType: 'document',
@@ -113,7 +118,9 @@ documentsRouter.post(
       req,
     });
 
-    res.status(201).json({ document: db.prepare(`${DOCUMENT_SELECT} WHERE d.id = ?`).get(Number(info.lastInsertRowid)) });
+    res.status(201).json({
+      document: await db.prepare(`${DOCUMENT_SELECT} WHERE d.id = ?`).get(Number(info.lastInsertRowid)),
+    });
   }),
 );
 
@@ -124,29 +131,31 @@ documentsRouter.patch(
     const user = req.user!;
     const id = idParam(req);
     const scope = documentFilter(user, 'd');
-    const existing = db.prepare(`SELECT d.* FROM documents d WHERE d.id = ? AND ${scope.sql}`).get(id, ...scope.params) as
-      | { id: number; title: string }
-      | undefined;
+    const existing = (await db
+      .prepare(`SELECT d.* FROM documents d WHERE d.id = ? AND ${scope.sql}`)
+      .get(id, ...scope.params)) as { id: number; title: string } | undefined;
     if (!existing) throw notFound('Document not found.');
 
     const data = parseBody(documentSchema.partial(), req.body);
-    db.prepare(
-      `UPDATE documents SET title = COALESCE(?, title), category = COALESCE(?, category),
+    await db
+      .prepare(
+        `UPDATE documents SET title = COALESCE(?, title), category = COALESCE(?, category),
               summary = COALESCE(?, summary), body = COALESCE(?, body),
               external_url = COALESCE(?, external_url), visibility = COALESCE(?, visibility),
               updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(
-      data.title ?? null,
-      data.category ?? null,
-      data.summary || null,
-      data.body || null,
-      data.externalUrl || null,
-      data.visibility ?? null,
-      id,
-    );
+      )
+      .run(
+        data.title ?? null,
+        data.category ?? null,
+        data.summary || null,
+        data.body || null,
+        data.externalUrl || null,
+        data.visibility ?? null,
+        id,
+      );
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'document.updated',
       entityType: 'document',
@@ -155,7 +164,9 @@ documentsRouter.patch(
       req,
     });
 
-    res.json({ document: db.prepare(`${DOCUMENT_SELECT} WHERE d.id = ?`).get(id) });
+    res.json({
+      document: await db.prepare(`${DOCUMENT_SELECT} WHERE d.id = ?`).get(id),
+    });
   }),
 );
 
@@ -171,7 +182,7 @@ notificationsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const unreadOnly = req.query.unread === 'true';
-    const notifications = db
+    const notifications = await db
       .prepare(
         `SELECT id, type, title, message, entity_type AS entityType, entity_id AS entityId, href,
                 read_at AS readAt, created_at AS createdAt
@@ -181,9 +192,13 @@ notificationsRouter.get(
       )
       .all(user.id);
 
-    const unread = (db.prepare(`SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND read_at IS NULL`).get(user.id) as {
-      count: number;
-    }).count;
+    const unread = (
+      (await db
+        .prepare(`SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND read_at IS NULL`)
+        .get(user.id)) as {
+        count: number;
+      }
+    ).count;
 
     res.json({ notifications, unread });
   }),
@@ -228,7 +243,9 @@ notificationsRouter.post(
   handler(async (req, res) => {
     const user = req.user!;
     const id = idParam(req);
-    db.prepare(`UPDATE notifications SET read_at = datetime('now') WHERE id = ? AND user_id = ? AND read_at IS NULL`).run(id, user.id);
+    await db
+      .prepare(`UPDATE notifications SET read_at = datetime('now') WHERE id = ? AND user_id = ? AND read_at IS NULL`)
+      .run(id, user.id);
     res.json({ ok: true });
   }),
 );
@@ -237,7 +254,9 @@ notificationsRouter.post(
   '/read-all',
   handler(async (req, res) => {
     const user = req.user!;
-    db.prepare(`UPDATE notifications SET read_at = datetime('now') WHERE user_id = ? AND read_at IS NULL`).run(user.id);
+    await db
+      .prepare(`UPDATE notifications SET read_at = datetime('now') WHERE user_id = ? AND read_at IS NULL`)
+      .run(user.id);
     res.json({ ok: true });
   }),
 );
@@ -252,7 +271,7 @@ usersRouter.use(requireAuth, requirePermission('users', 'view'));
 usersRouter.get(
   '/',
   handler(async (_req, res) => {
-    const users = db
+    const users = await db
       .prepare(
         `SELECT u.id, u.name, u.email, u.role, u.active, u.created_at AS createdAt, u.updated_at AS updatedAt,
                 (SELECT COUNT(*) FROM leads l WHERE l.assigned_to = u.id AND l.status NOT IN ('CONVERTED','LOST')) AS openLeads,
@@ -281,14 +300,14 @@ usersRouter.post(
     const issues = passwordIssues(data.password);
     if (issues.length > 0) throw badRequest(issues[0], { password: issues[0] });
 
-    const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(data.login);
+    const existing = await db.prepare(`SELECT id FROM users WHERE email = ?`).get(data.login);
     if (existing) throw conflict('A user with that login already exists.');
 
-    const info = db
+    const info = await db
       .prepare(`INSERT INTO users (name, email, password_hash, role, active) VALUES (?, ?, ?, ?, 1)`)
       .run(data.name, data.login, hashPassword(data.password), data.role);
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'user.created',
       entityType: 'user',
@@ -316,8 +335,14 @@ usersRouter.patch(
     const id = idParam(req);
     const data = parseBody(userUpdateSchema, req.body);
 
-    const target = db.prepare(`SELECT id, name, email, role, active FROM users WHERE id = ?`).get(id) as
-      | { id: number; name: string; email: string; role: string; active: number }
+    const target = (await db.prepare(`SELECT id, name, email, role, active FROM users WHERE id = ?`).get(id)) as
+      | {
+          id: number;
+          name: string;
+          email: string;
+          role: string;
+          active: number;
+        }
       | undefined;
     if (!target) throw notFound('User not found.');
 
@@ -325,9 +350,11 @@ usersRouter.patch(
     if (data.active === false && target.id === actor.id) throw badRequest('You cannot deactivate your own account.');
     if ((data.role && data.role !== 'CEO') || data.active === false) {
       if (target.role === 'CEO') {
-        const activeCeos = (db.prepare(`SELECT COUNT(*) AS count FROM users WHERE role = 'CEO' AND active = 1`).get() as {
-          count: number;
-        }).count;
+        const activeCeos = (
+          (await db.prepare(`SELECT COUNT(*) AS count FROM users WHERE role = 'CEO' AND active = 1`).get()) as {
+            count: number;
+          }
+        ).count;
         if (activeCeos <= 1) throw badRequest('The last active CEO account cannot be changed or deactivated.');
       }
     }
@@ -337,22 +364,24 @@ usersRouter.patch(
       if (issues.length > 0) throw badRequest(issues[0], { password: issues[0] });
     }
 
-    db.prepare(
-      `UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), active = COALESCE(?, active),
+    await db
+      .prepare(
+        `UPDATE users SET name = COALESCE(?, name), role = COALESCE(?, role), active = COALESCE(?, active),
               password_hash = COALESCE(?, password_hash), updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(
-      data.name ?? null,
-      data.role ?? null,
-      data.active === undefined ? null : data.active ? 1 : 0,
-      data.password ? hashPassword(data.password) : null,
-      id,
-    );
+      )
+      .run(
+        data.name ?? null,
+        data.role ?? null,
+        data.active === undefined ? null : data.active ? 1 : 0,
+        data.password ? hashPassword(data.password) : null,
+        id,
+      );
 
     // Any change to role, status or credentials invalidates live sessions.
-    if (data.role || data.active === false || data.password) destroyAllSessionsForUser(id);
+    if (data.role || data.active === false || data.password) await destroyAllSessionsForUser(id);
 
-    recordAudit({
+    await recordAudit({
       actor,
       action: 'user.updated',
       entityType: 'user',
@@ -381,7 +410,7 @@ auditRouter.get(
   handler(async (req, res) => {
     const limit = Math.min(Number(req.query.limit ?? 200) || 200, 500);
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const rows = db
+    const rows = await db
       .prepare(
         `SELECT id, actor_name AS actorName, action, entity_type AS entityType, entity_id AS entityId,
                 summary, before_value AS beforeValue, after_value AS afterValue, ip, created_at AS createdAt
@@ -404,8 +433,8 @@ settingsRouter.use(requireAuth, requirePermission('settings', 'view'));
 settingsRouter.get(
   '/',
   handler(async (_req, res) => {
-    const rows = db.prepare(`SELECT key, value, updated_at AS updatedAt FROM settings ORDER BY key`).all();
-    const strategies = db.prepare(`SELECT code, name FROM call_strategies WHERE active = 1 ORDER BY id`).all();
+    const rows = await db.prepare(`SELECT key, value, updated_at AS updatedAt FROM settings ORDER BY key`).all();
+    const strategies = await db.prepare(`SELECT code, name FROM call_strategies WHERE active = 1 ORDER BY id`).all();
     res.json({ settings: rows, strategies });
   }),
 );
@@ -423,16 +452,18 @@ settingsRouter.put(
     const data = parseBody(settingSchema, req.body);
 
     if (data.key === 'default_call_strategy') {
-      const strategy = db.prepare(`SELECT id FROM call_strategies WHERE code = ? AND active = 1`).get(data.value);
+      const strategy = await db.prepare(`SELECT id FROM call_strategies WHERE code = ? AND active = 1`).get(data.value);
       if (!strategy) throw badRequest('Unknown call strategy.');
     }
 
-    db.prepare(
-      `INSERT INTO settings (key, value, updated_by) VALUES (?, ?, ?)
+    await db
+      .prepare(
+        `INSERT INTO settings (key, value, updated_by) VALUES (?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now'), updated_by = excluded.updated_by`,
-    ).run(data.key, data.value, user.id);
+      )
+      .run(data.key, data.value, user.id);
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'settings.updated',
       entityType: 'setting',
@@ -461,13 +492,23 @@ searchRouter.get(
       return;
     }
     const like = `%${q}%`;
-    const results: { type: string; id: number; title: string; subtitle: string; href: string }[] = [];
+    const results: {
+      type: string;
+      id: number;
+      title: string;
+      subtitle: string;
+      href: string;
+    }[] = [];
 
     if (can(user.role, 'companies')) {
       const scope = companyFilter(user, 'c');
-      const rows = db
+      const rows = (await db
         .prepare(`SELECT c.id, c.name, c.industry FROM companies c WHERE ${scope.sql} AND c.name LIKE ? LIMIT 8`)
-        .all(...scope.params, like) as { id: number; name: string; industry: string | null }[];
+        .all(...scope.params, like)) as {
+        id: number;
+        name: string;
+        industry: string | null;
+      }[];
       results.push(
         ...rows.map((row) => ({
           type: 'Company',
@@ -481,13 +522,18 @@ searchRouter.get(
 
     if (can(user.role, 'leads')) {
       const scope = leadFilter(user, 'l');
-      const rows = db
+      const rows = (await db
         .prepare(
           `SELECT l.id, l.reference, l.status, c.name AS companyName
              FROM leads l JOIN companies c ON c.id = l.company_id
             WHERE ${scope.sql} AND (l.reference LIKE ? OR c.name LIKE ?) LIMIT 8`,
         )
-        .all(...scope.params, like, like) as { id: number; reference: string; status: string; companyName: string }[];
+        .all(...scope.params, like, like)) as {
+        id: number;
+        reference: string;
+        status: string;
+        companyName: string;
+      }[];
       results.push(
         ...rows.map((row) => ({
           type: 'Lead',
@@ -501,13 +547,18 @@ searchRouter.get(
 
     if (can(user.role, 'clients')) {
       const scope = clientFilter(user, 'cl');
-      const rows = db
+      const rows = (await db
         .prepare(
           `SELECT cl.id, cl.reference, cl.status, c.name AS companyName
              FROM clients cl JOIN companies c ON c.id = cl.company_id
             WHERE ${scope.sql} AND (cl.reference LIKE ? OR c.name LIKE ?) LIMIT 8`,
         )
-        .all(...scope.params, like, like) as { id: number; reference: string; status: string; companyName: string }[];
+        .all(...scope.params, like, like)) as {
+        id: number;
+        reference: string;
+        status: string;
+        companyName: string;
+      }[];
       results.push(
         ...rows.map((row) => ({
           type: 'Client',
@@ -521,11 +572,16 @@ searchRouter.get(
 
     if (can(user.role, 'projects')) {
       const scope = projectFilter(user, 'p');
-      const rows = db
+      const rows = (await db
         .prepare(
           `SELECT p.id, p.reference, p.name, p.stage FROM projects p WHERE ${scope.sql} AND (p.name LIKE ? OR p.reference LIKE ?) LIMIT 8`,
         )
-        .all(...scope.params, like, like) as { id: number; reference: string; name: string; stage: string }[];
+        .all(...scope.params, like, like)) as {
+        id: number;
+        reference: string;
+        name: string;
+        stage: string;
+      }[];
       results.push(
         ...rows.map((row) => ({
           type: 'Project',
@@ -539,9 +595,13 @@ searchRouter.get(
 
     if (can(user.role, 'documents')) {
       const scope = documentFilter(user, 'd');
-      const rows = db
+      const rows = (await db
         .prepare(`SELECT d.id, d.title, d.category FROM documents d WHERE ${scope.sql} AND d.title LIKE ? LIMIT 8`)
-        .all(...scope.params, like) as { id: number; title: string; category: string }[];
+        .all(...scope.params, like)) as {
+        id: number;
+        title: string;
+        category: string;
+      }[];
       results.push(
         ...rows.map((row) => ({
           type: 'Document',
@@ -570,7 +630,7 @@ referenceRouter.get(
     const user = req.user!;
 
     // A directory of names is fine for anyone signed in; it carries no business data.
-    const team = db.prepare(`SELECT id, name, role FROM users WHERE active = 1 ORDER BY name`).all();
+    const team = await db.prepare(`SELECT id, name, role FROM users WHERE active = 1 ORDER BY name`).all();
 
     res.json({
       team,

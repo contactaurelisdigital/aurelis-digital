@@ -41,17 +41,25 @@ authRouter.post(
   handler(async (req, res) => {
     const { login, password } = parseBody(loginSchema, req.body);
 
-    const row = db
+    const row = (await db
       .prepare(`SELECT id, name, email, role, active, created_at, password_hash FROM users WHERE email = ?`)
-      .get(login) as
-      | { id: number; name: string; email: string; role: Role; active: number; created_at: string; password_hash: string }
+      .get(login)) as
+      | {
+          id: number;
+          name: string;
+          email: string;
+          role: Role;
+          active: number;
+          created_at: string;
+          password_hash: string;
+        }
       | undefined;
 
     // Constant-ish work whether or not the account exists, then one generic error.
     const valid = row ? verifyPassword(password, row.password_hash) : verifyPassword(password, hashPassword('decoy'));
 
     if (!row || !valid) {
-      recordAudit({
+      await recordAudit({
         action: 'auth.login_failed',
         entityType: 'user',
         entityId: row?.id ?? null,
@@ -62,7 +70,7 @@ authRouter.post(
     }
 
     if (!row.active) {
-      recordAudit({
+      await recordAudit({
         action: 'auth.login_blocked',
         entityType: 'user',
         entityId: row.id,
@@ -72,10 +80,10 @@ authRouter.post(
       throw unauthorized('This account has been deactivated. Contact your CEO.');
     }
 
-    createSession(row.id, req, res);
+    await createSession(row.id, req, res);
     const user = toSessionUser(row);
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'auth.login',
       entityType: 'user',
@@ -103,7 +111,7 @@ authRouter.post(
   csrfGuard,
   handler(async (req, res) => {
     if (req.user) {
-      recordAudit({
+      await recordAudit({
         actor: req.user,
         action: 'auth.logout',
         entityType: 'user',
@@ -112,7 +120,7 @@ authRouter.post(
         req,
       });
     }
-    destroySession(req, res);
+    await destroySession(req, res);
     res.json({ ok: true });
   }),
 );
@@ -141,11 +149,12 @@ authRouter.post(
     const user = req.user!;
     const { currentPassword, newPassword } = parseBody(changePasswordSchema, req.body);
 
-    const row = db.prepare(`SELECT password_hash FROM users WHERE id = ?`).get(user.id) as
-      | { password_hash: string }
-      | undefined;
+    const row = (await db.prepare(`SELECT password_hash FROM users WHERE id = ?`).get(user.id)) as
+      { password_hash: string } | undefined;
     if (!row || !verifyPassword(currentPassword, row.password_hash)) {
-      throw badRequest('Your current password is incorrect.', { currentPassword: 'Incorrect password.' });
+      throw badRequest('Your current password is incorrect.', {
+        currentPassword: 'Incorrect password.',
+      });
     }
 
     const issues = passwordIssues(newPassword);
@@ -153,16 +162,15 @@ authRouter.post(
       throw badRequest(issues[0], { newPassword: issues[0] });
     }
 
-    db.prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`).run(
-      hashPassword(newPassword),
-      user.id,
-    );
+    await db
+      .prepare(`UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(hashPassword(newPassword), user.id);
 
     // Force every other device to re-authenticate, then re-issue for this one.
-    destroyAllSessionsForUser(user.id);
-    createSession(user.id, req, res);
+    await destroyAllSessionsForUser(user.id);
+    await createSession(user.id, req, res);
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'auth.password_changed',
       entityType: 'user',

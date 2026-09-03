@@ -21,11 +21,11 @@ const SOURCE_LABELS: Record<string, string> = {
  * — a fresh database starts at zero leads/clients/projects/revenue, exactly
  * as required.
  */
-export function migrate() {
-  applySchema();
+export async function migrate() {
+  await applySchema();
 
   const insertSource = db.prepare(`INSERT OR IGNORE INTO lead_sources (code, label) VALUES (?, ?)`);
-  for (const code of LEAD_SOURCES) insertSource.run(code, SOURCE_LABELS[code] ?? code);
+  for (const code of LEAD_SOURCES) await insertSource.run(code, SOURCE_LABELS[code] ?? code);
 
   const insertStrategy = db.prepare(
     `INSERT INTO call_strategies (code, name, description, intervals)
@@ -33,15 +33,17 @@ export function migrate() {
      ON CONFLICT(code) DO NOTHING`,
   );
   for (const strategy of DEFAULT_CALL_STRATEGIES) {
-    insertStrategy.run(strategy.code, strategy.name, strategy.description, JSON.stringify(strategy.intervals));
+    await insertStrategy.run(strategy.code, strategy.name, strategy.description, JSON.stringify(strategy.intervals));
   }
 
-  db.prepare(
-    `INSERT INTO settings (key, value) VALUES ('default_call_strategy', 'STANDARD')
+  await db
+    .prepare(
+      `INSERT INTO settings (key, value) VALUES ('default_call_strategy', 'STANDARD')
      ON CONFLICT(key) DO NOTHING`,
-  ).run();
+    )
+    .run();
 
-  bootstrapAccounts();
+  await bootstrapAccounts();
 }
 
 /**
@@ -51,15 +53,17 @@ export function migrate() {
  * accounts created or edited afterwards (including these, via Team → Manage)
  * are never overwritten on a later boot.
  */
-function bootstrapAccounts() {
-  const count = (db.prepare(`SELECT COUNT(*) AS count FROM users`).get() as { count: number }).count;
+async function bootstrapAccounts() {
+  const count = (
+    (await db.prepare(`SELECT COUNT(*) AS count FROM users`).get()) as {
+      count: number;
+    }
+  ).count;
   if (count > 0) return;
 
-  const insert = db.prepare(
-    `INSERT INTO users (name, email, password_hash, role, active) VALUES (?, ?, ?, ?, 1)`,
-  );
+  const insert = db.prepare(`INSERT INTO users (name, email, password_hash, role, active) VALUES (?, ?, ?, ?, 1)`);
   for (const account of env.bootstrapAccounts) {
-    insert.run(account.name, account.login, hashPassword(account.password), account.role);
+    await insert.run(account.name, account.login, hashPassword(account.password), account.role);
   }
 
   console.info('[aurelis-os] Bootstrapped accounts:');
@@ -71,6 +75,6 @@ function bootstrapAccounts() {
 
 // Allow `npm run db:migrate`.
 if (process.argv[1]?.includes('migrate')) {
-  migrate();
-  console.info(`[aurelis-os] Schema applied to ${env.databaseFile}`);
+  await migrate();
+  console.info('[aurelis-os] PostgreSQL schema applied.');
 }

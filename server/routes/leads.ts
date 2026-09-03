@@ -64,12 +64,18 @@ leadsRouter.get(
     if (query.status) {
       const statuses = query.status.split(',').filter((s) => (LEAD_STATUSES as readonly string[]).includes(s));
       if (statuses.length === 0) throw badRequest('Unknown lead status filter.');
-      filters.push({ sql: `l.status IN (${statuses.map(() => '?').join(',')})`, params: statuses });
+      filters.push({
+        sql: `l.status IN (${statuses.map(() => '?').join(',')})`,
+        params: statuses,
+      });
     }
     if (query.source) {
       const sources = query.source.split(',').filter((s) => (LEAD_SOURCES as readonly string[]).includes(s));
       if (sources.length === 0) throw badRequest('Unknown lead source filter.');
-      filters.push({ sql: `l.source IN (${sources.map(() => '?').join(',')})`, params: sources });
+      filters.push({
+        sql: `l.source IN (${sources.map(() => '?').join(',')})`,
+        params: sources,
+      });
     }
     if (query.assignedTo) filters.push({ sql: `l.assigned_to = ?`, params: [query.assignedTo] });
     if (query.mine) filters.push({ sql: `l.assigned_to = ?`, params: [user.id] });
@@ -81,7 +87,7 @@ leadsRouter.get(
     }
 
     const filter = and(...filters);
-    const leads = db
+    const leads = await db
       .prepare(`${LEAD_SELECT} WHERE ${filter.sql} ORDER BY l.updated_at DESC LIMIT ?`)
       .all(...filter.params, query.limit);
 
@@ -127,20 +133,20 @@ leadsRouter.post(
       throw forbidden('You can only create leads assigned to yourself.');
     }
     if (assignedTo) {
-      const target = db.prepare(`SELECT id, active FROM users WHERE id = ?`).get(assignedTo) as
-        | { id: number; active: number }
-        | undefined;
+      const target = (await db.prepare(`SELECT id, active FROM users WHERE id = ?`).get(assignedTo)) as
+        { id: number; active: number } | undefined;
       if (!target || !target.active) throw badRequest('Assigned user is not an active team member.');
     }
 
     const strategyId = data.strategyCode
-      ? ((db.prepare(`SELECT id FROM call_strategies WHERE code = ? AND active = 1`).get(data.strategyCode) as
-          | { id: number }
-          | undefined)?.id ?? defaultStrategyId())
-      : defaultStrategyId();
+      ? ((
+          (await db.prepare(`SELECT id FROM call_strategies WHERE code = ? AND active = 1`).get(data.strategyCode)) as
+            { id: number } | undefined
+        )?.id ?? (await defaultStrategyId()))
+      : await defaultStrategyId();
 
-    const created = tx(() => {
-      const companyId = findOrCreateCompany({
+    const created = await tx(async () => {
+      const companyId = await findOrCreateCompany({
         name: data.companyName,
         industry: data.industry || null,
         website: data.website || null,
@@ -149,7 +155,7 @@ leadsRouter.post(
       });
 
       const contactId = data.contactName
-        ? findOrCreateContact({
+        ? await findOrCreateContact({
             companyId,
             name: data.contactName,
             designation: data.contactDesignation || null,
@@ -158,7 +164,7 @@ leadsRouter.post(
           })
         : null;
 
-      const lead = createLead({
+      const lead = await createLead({
         companyId,
         contactId,
         source: data.source,
@@ -173,10 +179,10 @@ leadsRouter.post(
       });
 
       if (data.interestLevel !== 'UNKNOWN') {
-        db.prepare(`UPDATE leads SET interest_level = ? WHERE id = ?`).run(data.interestLevel, lead.id);
+        await db.prepare(`UPDATE leads SET interest_level = ? WHERE id = ?`).run(data.interestLevel, lead.id);
       }
 
-      logActivity({
+      await logActivity({
         companyId,
         leadId: lead.id,
         type: 'NOTE',
@@ -189,7 +195,7 @@ leadsRouter.post(
       return { ...lead, companyId };
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'lead.created',
       entityType: 'lead',
@@ -199,7 +205,7 @@ leadsRouter.post(
     });
 
     if (assignedTo && assignedTo !== user.id) {
-      notifyUsers([assignedTo], {
+      await notifyUsers([assignedTo], {
         type: 'LEAD_ASSIGNED',
         title: 'Lead assigned to you',
         message: `${data.companyName} (${created.reference})`,
@@ -209,7 +215,9 @@ leadsRouter.post(
       });
     }
 
-    res.status(201).json({ lead: db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(created.id) });
+    res.status(201).json({
+      lead: await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(created.id),
+    });
   }),
 );
 
@@ -219,9 +227,9 @@ leadsRouter.get(
   handler(async (req, res) => {
     const user = req.user!;
     const filter = leadFilter(user, 'l');
-    const rows = db
+    const rows = (await db
       .prepare(`${LEAD_SELECT} WHERE ${filter.sql} ORDER BY l.updated_at DESC`)
-      .all(...filter.params) as Record<string, unknown>[];
+      .all(...filter.params)) as Record<string, unknown>[];
 
     const csv = toCsv(rows, [
       ['reference', 'Reference'],
@@ -250,15 +258,15 @@ leadsRouter.get(
   handler(async (req, res) => {
     const id = idParam(req);
     const user = req.user!;
-    if (!canViewLead(user, id)) throw notFound('Lead not found.');
+    if (!(await canViewLead(user, id))) throw notFound('Lead not found.');
 
-    const lead = db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id) as Record<string, unknown> | undefined;
+    const lead = (await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id)) as Record<string, unknown> | undefined;
     if (!lead) throw notFound('Lead not found.');
 
     const calls =
       accessFor(user.role, 'callNotes', 'view') === 'none'
         ? []
-        : db
+        : await db
             .prepare(
               `SELECT ca.id, ca.call_number AS callNumber, ca.outcome, ca.interest, ca.notes,
                       ca.next_action AS nextAction, ca.duration_min AS durationMin,
@@ -270,7 +278,7 @@ leadsRouter.get(
             )
             .all(id);
 
-    const followUps = db
+    const followUps = await db
       .prepare(
         `SELECT f.id, f.action, f.call_number AS callNumber, f.scheduled_for AS scheduledFor,
                 f.original_scheduled_for AS originalScheduledFor, f.override_reason AS overrideReason,
@@ -283,14 +291,14 @@ leadsRouter.get(
       )
       .all(id);
 
-    const meetings = db
+    const meetings = await db
       .prepare(
         `SELECT id, title, scheduled_for AS scheduledFor, status, location, agenda, notes
            FROM meetings WHERE lead_id = ? ORDER BY scheduled_for DESC`,
       )
       .all(id);
 
-    const proposals = db
+    const proposals = await db
       .prepare(
         `SELECT id, reference, title, summary, value, status, sent_at AS sentAt, decided_at AS decidedAt
            FROM proposals WHERE lead_id = ? ORDER BY created_at DESC`,
@@ -298,7 +306,7 @@ leadsRouter.get(
       .all(id);
 
     const activityScope = activityVisibilityFilter(user, 'a');
-    const timeline = db
+    const timeline = await db
       .prepare(
         `SELECT a.id, a.type, a.title, a.detail, a.occurred_at AS occurredAt, u.name AS actorName
            FROM activities a
@@ -327,18 +335,23 @@ leadsRouter.patch(
   handler(async (req, res) => {
     const id = idParam(req);
     const user = req.user!;
-    assertCanEditLead(user, id);
+    await assertCanEditLead(user, id);
     const data = parseBody(updateSchema, req.body);
 
-    const before = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    const before = (await db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id)) as
+      Record<string, unknown> | undefined;
     if (!before) throw notFound('Lead not found.');
 
     const strategyId = data.strategyCode
-      ? (db.prepare(`SELECT id FROM call_strategies WHERE code = ?`).get(data.strategyCode) as { id: number } | undefined)?.id ?? null
+      ? ((
+          (await db.prepare(`SELECT id FROM call_strategies WHERE code = ?`).get(data.strategyCode)) as
+            { id: number } | undefined
+        )?.id ?? null)
       : null;
 
-    db.prepare(
-      `UPDATE leads
+    await db
+      .prepare(
+        `UPDATE leads
           SET service = COALESCE(?, service),
               budget = COALESCE(?, budget),
               estimated_value = COALESCE(?, estimated_value),
@@ -348,18 +361,19 @@ leadsRouter.patch(
               strategy_id = COALESCE(?, strategy_id),
               updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(
-      data.service ?? null,
-      data.budget ?? null,
-      data.estimatedValue ?? null,
-      data.priority ?? null,
-      data.interestLevel ?? null,
-      data.notes ?? null,
-      strategyId,
-      id,
-    );
+      )
+      .run(
+        data.service ?? null,
+        data.budget ?? null,
+        data.estimatedValue ?? null,
+        data.priority ?? null,
+        data.interestLevel ?? null,
+        data.notes ?? null,
+        strategyId,
+        id,
+      );
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'lead.updated',
       entityType: 'lead',
@@ -370,7 +384,9 @@ leadsRouter.patch(
       req,
     });
 
-    res.json({ lead: db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id) });
+    res.json({
+      lead: await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id),
+    });
   }),
 );
 
@@ -384,28 +400,41 @@ leadsRouter.post(
   handler(async (req, res) => {
     const id = idParam(req);
     const user = req.user!;
-    assertCanEditLead(user, id);
+    await assertCanEditLead(user, id);
     const { status, reason } = parseBody(statusSchema, req.body);
 
-    const lead = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id) as
-      | { id: number; reference: string; status: LeadStatus; company_id: number; assigned_to: number | null }
+    const lead = (await db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id)) as
+      | {
+          id: number;
+          reference: string;
+          status: LeadStatus;
+          company_id: number;
+          assigned_to: number | null;
+        }
       | undefined;
     if (!lead) throw notFound('Lead not found.');
     if (lead.status === status) {
-      res.json({ lead: db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id), changed: false });
+      res.json({
+        lead: await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id),
+        changed: false,
+      });
       return;
     }
 
-    db.prepare(
-      `UPDATE leads SET status = ?, lost_reason = ?, updated_at = datetime('now') WHERE id = ?`,
-    ).run(status, status === 'LOST' ? reason || null : null, id);
+    await db
+      .prepare(`UPDATE leads SET status = ?, lost_reason = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(status, status === 'LOST' ? reason || null : null, id);
 
     // Closing a lead retires any outstanding cadence.
     if (status === 'CONVERTED' || status === 'LOST') {
-      db.prepare(`UPDATE follow_ups SET status = 'CANCELLED', updated_at = datetime('now') WHERE lead_id = ? AND status = 'PENDING'`).run(id);
+      await db
+        .prepare(
+          `UPDATE follow_ups SET status = 'CANCELLED', updated_at = datetime('now') WHERE lead_id = ? AND status = 'PENDING'`,
+        )
+        .run(id);
     }
 
-    logActivity({
+    await logActivity({
       companyId: lead.company_id,
       leadId: id,
       type: 'STATUS_CHANGE',
@@ -415,7 +444,7 @@ leadsRouter.post(
       actorId: user.id,
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'lead.status_changed',
       entityType: 'lead',
@@ -427,7 +456,7 @@ leadsRouter.post(
     });
 
     if (status === 'CONVERTED') {
-      notifyRoles(['CEO'], {
+      await notifyRoles(['CEO'], {
         type: 'NEW_CLIENT',
         title: 'Lead won',
         message: `${lead.reference} is ready to convert into a client`,
@@ -439,14 +468,16 @@ leadsRouter.post(
     }
 
     res.json({
-      lead: db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id),
+      lead: await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id),
       changed: true,
       offerConversion: status === 'CONVERTED',
     });
   }),
 );
 
-const assignSchema = z.object({ assignedTo: z.coerce.number().int().positive().nullable() });
+const assignSchema = z.object({
+  assignedTo: z.coerce.number().int().positive().nullable(),
+});
 
 leadsRouter.post(
   '/:id/assign',
@@ -457,23 +488,23 @@ leadsRouter.post(
     if (accessFor(user.role, 'leads', 'edit') !== 'full') throw forbidden('Only the CEO can reassign leads.');
 
     const { assignedTo } = parseBody(assignSchema, req.body);
-    const lead = db.prepare(`SELECT reference, company_id FROM leads WHERE id = ?`).get(id) as
-      | { reference: string; company_id: number }
-      | undefined;
+    const lead = (await db.prepare(`SELECT reference, company_id FROM leads WHERE id = ?`).get(id)) as
+      { reference: string; company_id: number } | undefined;
     if (!lead) throw notFound('Lead not found.');
 
     if (assignedTo) {
-      const target = db.prepare(`SELECT id, name, role, active FROM users WHERE id = ?`).get(assignedTo) as
-        | { id: number; name: string; role: string; active: number }
-        | undefined;
+      const target = (await db.prepare(`SELECT id, name, role, active FROM users WHERE id = ?`).get(assignedTo)) as
+        { id: number; name: string; role: string; active: number } | undefined;
       if (!target?.active) throw badRequest('That user is not active.');
       if (!['SALES', 'CEO'].includes(target.role)) throw badRequest('Leads can only be assigned to Sales or the CEO.');
     }
 
-    db.prepare(`UPDATE leads SET assigned_to = ?, updated_at = datetime('now') WHERE id = ?`).run(assignedTo, id);
-    db.prepare(`UPDATE follow_ups SET assigned_to = ? WHERE lead_id = ? AND status = 'PENDING'`).run(assignedTo, id);
+    await db.prepare(`UPDATE leads SET assigned_to = ?, updated_at = datetime('now') WHERE id = ?`).run(assignedTo, id);
+    await db
+      .prepare(`UPDATE follow_ups SET assigned_to = ? WHERE lead_id = ? AND status = 'PENDING'`)
+      .run(assignedTo, id);
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'lead.assigned',
       entityType: 'lead',
@@ -484,7 +515,7 @@ leadsRouter.post(
     });
 
     if (assignedTo) {
-      notifyUsers([assignedTo], {
+      await notifyUsers([assignedTo], {
         type: 'LEAD_ASSIGNED',
         title: 'Lead assigned to you',
         message: lead.reference,
@@ -494,24 +525,29 @@ leadsRouter.post(
       });
     }
 
-    res.json({ lead: db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id) });
+    res.json({
+      lead: await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).get(id),
+    });
   }),
 );
 
-const noteSchema = z.object({ note: z.string().trim().min(1, 'Write a note first.').max(4000) });
+const noteSchema = z.object({
+  note: z.string().trim().min(1, 'Write a note first.').max(4000),
+});
 
 leadsRouter.post(
   '/:id/notes',
   handler(async (req, res) => {
     const id = idParam(req);
     const user = req.user!;
-    assertCanEditLead(user, id);
+    await assertCanEditLead(user, id);
     const { note } = parseBody(noteSchema, req.body);
 
-    const lead = db.prepare(`SELECT company_id FROM leads WHERE id = ?`).get(id) as { company_id: number } | undefined;
+    const lead = (await db.prepare(`SELECT company_id FROM leads WHERE id = ?`).get(id)) as
+      { company_id: number } | undefined;
     if (!lead) throw notFound('Lead not found.');
 
-    logActivity({
+    await logActivity({
       companyId: lead.company_id,
       leadId: id,
       type: 'NOTE',
@@ -561,55 +597,64 @@ leadsRouter.post(
     const id = idParam(req);
     const user = req.user!;
     if (accessFor(user.role, 'coldCalls', 'edit') === 'none') throw forbidden('You cannot log calls.');
-    assertCanEditLead(user, id);
+    await assertCanEditLead(user, id);
 
     const data = parseBody(callSchema, req.body);
     const calledAt = data.calledAt ? new Date(data.calledAt) : new Date();
 
-    const result = tx(() => {
-      const lead = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id) as (LeadRow & { status: LeadStatus }) | undefined;
+    const result = await tx(async () => {
+      const lead = (await db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id)) as
+        (LeadRow & { status: LeadStatus }) | undefined;
       if (!lead) throw notFound('Lead not found.');
 
       const callNumber = lead.call_count + 1;
 
-      db.prepare(
-        `INSERT INTO call_activities (lead_id, company_id, call_number, outcome, interest, notes, next_action, duration_min, called_by, called_at)
+      await db
+        .prepare(
+          `INSERT INTO call_activities (lead_id, company_id, call_number, outcome, interest, notes, next_action, duration_min, called_by, called_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        lead.company_id,
-        callNumber,
-        data.outcome,
-        data.interest,
-        data.notes || null,
-        data.nextAction,
-        data.durationMin ?? null,
-        user.id,
-        calledAt.toISOString(),
-      );
+        )
+        .run(
+          id,
+          lead.company_id,
+          callNumber,
+          data.outcome,
+          data.interest,
+          data.notes || null,
+          data.nextAction,
+          data.durationMin ?? null,
+          user.id,
+          calledAt.toISOString(),
+        );
 
-      db.prepare(
-        `UPDATE leads
+      await db
+        .prepare(
+          `UPDATE leads
             SET call_count = ?, interest_level = ?, updated_at = datetime('now'),
                 status = CASE WHEN status = 'NEW' THEN 'CONTACTED' ELSE status END
           WHERE id = ?`,
-      ).run(callNumber, data.interest, id);
+        )
+        .run(callNumber, data.interest, id);
 
       // Close out the follow-up this call was answering.
       if (data.followUpId) {
-        db.prepare(
-          `UPDATE follow_ups SET status = 'COMPLETED', completed_at = datetime('now'), completed_by = ?, updated_at = datetime('now')
+        await db
+          .prepare(
+            `UPDATE follow_ups SET status = 'COMPLETED', completed_at = datetime('now'), completed_by = ?, updated_at = datetime('now')
             WHERE id = ? AND lead_id = ? AND status = 'PENDING'`,
-        ).run(user.id, data.followUpId, id);
+          )
+          .run(user.id, data.followUpId, id);
       } else {
-        db.prepare(
-          `UPDATE follow_ups SET status = 'COMPLETED', completed_at = datetime('now'), completed_by = ?, updated_at = datetime('now')
+        await db
+          .prepare(
+            `UPDATE follow_ups SET status = 'COMPLETED', completed_at = datetime('now'), completed_by = ?, updated_at = datetime('now')
             WHERE id = (SELECT id FROM follow_ups WHERE lead_id = ? AND status = 'PENDING' AND action = 'CALL'
                         ORDER BY scheduled_for ASC LIMIT 1)`,
-        ).run(user.id, id);
+          )
+          .run(user.id, id);
       }
 
-      logActivity({
+      await logActivity({
         companyId: lead.company_id,
         leadId: id,
         type: 'CALL',
@@ -623,9 +668,11 @@ leadsRouter.post(
       const mappedStatus = STATUS_BY_OUTCOME[data.outcome];
       let statusChangedTo: LeadStatus | null = null;
       if (mappedStatus && mappedStatus !== lead.status) {
-        db.prepare(`UPDATE leads SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(mappedStatus, id);
+        await db
+          .prepare(`UPDATE leads SET status = ?, updated_at = datetime('now') WHERE id = ?`)
+          .run(mappedStatus, id);
         statusChangedTo = mappedStatus;
-        logActivity({
+        await logActivity({
           companyId: lead.company_id,
           leadId: id,
           type: 'STATUS_CHANGE',
@@ -636,14 +683,14 @@ leadsRouter.post(
         });
       }
 
-      const refreshed = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id) as LeadRow;
+      const refreshed = (await db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id)) as LeadRow;
 
       // Wrong number / not interested / converted end the sequence.
       const stop = ['WRONG_NUMBER', 'NOT_INTERESTED', 'CONVERTED'].includes(data.outcome) || data.nextAction === 'NONE';
 
-      let schedule = null as ReturnType<typeof scheduleNextCall> | null;
+      let schedule = null as Awaited<ReturnType<typeof scheduleNextCall>> | null;
       if (!stop) {
-        schedule = scheduleNextCall({
+        schedule = await scheduleNextCall({
           lead: refreshed,
           completedCallNumber: callNumber,
           completedAt: calledAt,
@@ -658,25 +705,35 @@ leadsRouter.post(
             : null,
         });
       } else {
-        db.prepare(`UPDATE leads SET sequence_done = 1 WHERE id = ?`).run(id);
-        db.prepare(`UPDATE follow_ups SET status = 'CANCELLED' WHERE lead_id = ? AND status = 'PENDING'`).run(id);
+        await db.prepare(`UPDATE leads SET sequence_done = 1 WHERE id = ?`).run(id);
+        await db.prepare(`UPDATE follow_ups SET status = 'CANCELLED' WHERE lead_id = ? AND status = 'PENDING'`).run(id);
       }
 
-      return { callNumber, schedule, statusChangedTo, companyId: lead.company_id, reference: lead.reference };
+      return {
+        callNumber,
+        schedule,
+        statusChangedTo,
+        companyId: lead.company_id,
+        reference: lead.reference,
+      };
     });
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'call.logged',
       entityType: 'lead',
       entityId: id,
       summary: `${user.name} documented call #${result.callNumber} on ${result.reference} (${data.outcome})`,
-      after: { outcome: data.outcome, interest: data.interest, nextAction: data.nextAction },
+      after: {
+        outcome: data.outcome,
+        interest: data.interest,
+        nextAction: data.nextAction,
+      },
       req,
     });
 
     if (data.outcome === 'MEETING_REQUESTED' || data.outcome === 'CONVERTED') {
-      notifyRoles(['CEO'], {
+      await notifyRoles(['CEO'], {
         type: data.outcome === 'CONVERTED' ? 'NEW_CLIENT' : 'MEETING_UPCOMING',
         title: data.outcome === 'CONVERTED' ? 'Lead converted on a call' : 'Meeting requested',
         message: result.reference,
@@ -724,11 +781,11 @@ leadsRouter.post(
   handler(async (req, res) => {
     const id = idParam(req);
     const user = req.user!;
-    assertCanEditLead(user, id);
+    await assertCanEditLead(user, id);
     const data = parseBody(convertSchema, req.body);
 
-    const outcome = tx(() => {
-      const lead = db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id) as
+    const outcome = await tx(async () => {
+      const lead = (await db.prepare(`SELECT * FROM leads WHERE id = ?`).get(id)) as
         | {
             id: number;
             reference: string;
@@ -743,27 +800,31 @@ leadsRouter.post(
       if (lead.converted_client_id) throw conflict('This lead has already been converted.');
       if (lead.status !== 'CONVERTED') throw badRequest('Mark the lead as Converted before creating a client.');
 
-      const clientReference = nextReference('CL');
+      const clientReference = await nextReference('CL');
       const clientId = Number(
-        db
-          .prepare(
-            `INSERT INTO clients (reference, company_id, origin_lead_id, status, contract_value, start_date, account_manager_id, created_by)
+        (
+          await db
+            .prepare(
+              `INSERT INTO clients (reference, company_id, origin_lead_id, status, contract_value, start_date, account_manager_id, created_by)
              VALUES (?, ?, ?, 'ONBOARDING', ?, ?, ?, ?)`,
-          )
-          .run(
-            clientReference,
-            lead.company_id,
-            lead.id,
-            data.contractValue ?? lead.estimated_value ?? null,
-            data.startDate || new Date().toISOString().slice(0, 10),
-            data.accountManagerId ?? lead.assigned_to ?? null,
-            user.id,
-          ).lastInsertRowid,
+            )
+            .run(
+              clientReference,
+              lead.company_id,
+              lead.id,
+              data.contractValue ?? lead.estimated_value ?? null,
+              data.startDate || new Date().toISOString().slice(0, 10),
+              data.accountManagerId ?? lead.assigned_to ?? null,
+              user.id,
+            )
+        ).lastInsertRowid,
       );
 
-      db.prepare(`UPDATE leads SET converted_client_id = ?, updated_at = datetime('now') WHERE id = ?`).run(clientId, id);
+      await db
+        .prepare(`UPDATE leads SET converted_client_id = ?, updated_at = datetime('now') WHERE id = ?`)
+        .run(clientId, id);
 
-      logActivity({
+      await logActivity({
         companyId: lead.company_id,
         leadId: id,
         clientId,
@@ -777,31 +838,33 @@ leadsRouter.post(
       let handoffId: number | null = null;
       if (data.handoff) {
         handoffId = Number(
-          db
-            .prepare(
-              `INSERT INTO handoffs (lead_id, client_id, project_name, scope, requirements, expectations, deliverables,
+          (
+            await db
+              .prepare(
+                `INSERT INTO handoffs (lead_id, client_id, project_name, scope, requirements, expectations, deliverables,
                                      timeline, commercials, notes, status, submitted_by, submitted_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            )
-            .run(
-              id,
-              clientId,
-              data.handoff.projectName,
-              data.handoff.scope || null,
-              data.handoff.requirements || null,
-              data.handoff.expectations || null,
-              data.handoff.deliverables || null,
-              data.handoff.timeline || null,
-              data.handoff.commercials || null,
-              data.handoff.notes || null,
-              data.handoff.submit ? 'SUBMITTED' : 'DRAFT',
-              user.id,
-              data.handoff.submit ? new Date().toISOString() : null,
-            ).lastInsertRowid,
+              )
+              .run(
+                id,
+                clientId,
+                data.handoff.projectName,
+                data.handoff.scope || null,
+                data.handoff.requirements || null,
+                data.handoff.expectations || null,
+                data.handoff.deliverables || null,
+                data.handoff.timeline || null,
+                data.handoff.commercials || null,
+                data.handoff.notes || null,
+                data.handoff.submit ? 'SUBMITTED' : 'DRAFT',
+                user.id,
+                data.handoff.submit ? new Date().toISOString() : null,
+              )
+          ).lastInsertRowid,
         );
 
         if (data.handoff.submit) {
-          logActivity({
+          await logActivity({
             companyId: lead.company_id,
             clientId,
             type: 'HANDOFF',
@@ -813,12 +876,20 @@ leadsRouter.post(
         }
       }
 
-      return { clientId, clientReference, handoffId, companyId: lead.company_id, leadReference: lead.reference };
+      return {
+        clientId,
+        clientReference,
+        handoffId,
+        companyId: lead.company_id,
+        leadReference: lead.reference,
+      };
     });
 
-    const companyName = (db.prepare(`SELECT name FROM companies WHERE id = ?`).get(outcome.companyId) as { name: string }).name;
+    const companyName = (
+      (await db.prepare(`SELECT name FROM companies WHERE id = ?`).get(outcome.companyId)) as { name: string }
+    ).name;
 
-    notifyRoles(['CEO'], {
+    await notifyRoles(['CEO'], {
       type: 'NEW_CLIENT',
       title: 'New client created',
       message: `${companyName} (${outcome.clientReference})`,
@@ -829,7 +900,7 @@ leadsRouter.post(
     });
 
     if (outcome.handoffId) {
-      notifyRoles(['TECHNICAL', 'KNOWLEDGE'], {
+      await notifyRoles(['TECHNICAL', 'KNOWLEDGE'], {
         type: 'HANDOFF_SUBMITTED',
         title: 'New client handoff',
         message: `${companyName} — ${data.handoff?.projectName ?? ''}`,
@@ -839,7 +910,7 @@ leadsRouter.post(
         dedupeKey: `handoff:${outcome.handoffId}`,
       });
     } else {
-      notifyRoles(['TECHNICAL'], {
+      await notifyRoles(['TECHNICAL'], {
         type: 'NEW_CLIENT',
         title: 'New client assigned to delivery',
         message: companyName,
@@ -850,7 +921,7 @@ leadsRouter.post(
       });
     }
 
-    recordAudit({
+    await recordAudit({
       actor: user,
       action: 'lead.converted',
       entityType: 'client',
@@ -859,6 +930,10 @@ leadsRouter.post(
       req,
     });
 
-    res.status(201).json({ clientId: outcome.clientId, reference: outcome.clientReference, handoffId: outcome.handoffId });
+    res.status(201).json({
+      clientId: outcome.clientId,
+      reference: outcome.clientReference,
+      handoffId: outcome.handoffId,
+    });
   }),
 );

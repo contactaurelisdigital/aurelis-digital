@@ -4,15 +4,15 @@ import { env } from './env';
 import { purgeExpiredSessions } from './auth/session';
 import { sweepFollowUps } from './lib/followups';
 
-migrate();
-purgeExpiredSessions();
-sweepFollowUps();
+await migrate();
+await purgeExpiredSessions();
+await sweepFollowUps();
 
-// Hourly is frequent enough for day-granularity follow-ups and cheap on SQLite.
+// Hourly is frequent enough for day-granularity follow-ups and cheap on Postgres.
 setInterval(
-  () => {
-    purgeExpiredSessions();
-    sweepFollowUps();
+  async () => {
+    await purgeExpiredSessions();
+    await sweepFollowUps();
   },
   60 * 60 * 1000,
 ).unref();

@@ -18,10 +18,7 @@ function loadEnvFile(file: string) {
     const key = line.slice(0, eq).trim();
     if (process.env[key] !== undefined) continue;
     let value = line.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
       value = value.slice(1, -1);
     }
     process.env[key] = value;
@@ -78,23 +75,13 @@ function bootstrapPassword(key: string): string {
   return DEV_PLACEHOLDER_PASSWORD;
 }
 
-/**
- * DATABASE_URL accepts either a bare path (`./data/aurelis.db`) or a
- * `file:` / `sqlite:` URL. Anything else is rejected loudly so a misconfigured
- * Postgres URL never silently degrades into a local file.
- */
-function databaseFile(): string {
-  const raw = process.env.DATABASE_URL ?? 'file:./data/aurelis.db';
-  let filePath = raw;
-  if (raw.startsWith('file:')) filePath = raw.slice('file:'.length);
-  else if (raw.startsWith('sqlite:')) filePath = raw.slice('sqlite:'.length);
-  else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
-    throw new Error(
-      `Unsupported DATABASE_URL "${raw}". Aurelis OS ships with the SQLite driver; use file:./data/aurelis.db`,
-    );
+function databaseUrl(): string {
+  const value = process.env.DATABASE_URL;
+  if (value?.startsWith('postgresql://') || value?.startsWith('postgres://')) return value;
+  if (isProduction) {
+    throw new Error('DATABASE_URL must be a PostgreSQL connection string in production.');
   }
-  filePath = filePath.replace(/^\/\//, '');
-  return path.isAbsolute(filePath) ? filePath : path.join(cwd, filePath);
+  return value ?? 'postgresql://postgres:postgres@127.0.0.1:5432/aurelis';
 }
 
 /**
@@ -126,7 +113,8 @@ export const env = {
   host: process.env.HOST ?? '0.0.0.0',
   corsOrigins: corsOrigins(),
   appUrl: process.env.APP_URL ?? 'http://localhost:3000',
-  databaseFile: databaseFile(),
+  databaseUrl: databaseUrl(),
+  databaseSsl: process.env.DATABASE_SSL ? process.env.DATABASE_SSL !== 'false' : isProduction,
   authSecret: authSecret(),
   sessionTtlHours: Number(process.env.SESSION_TTL_HOURS ?? 12),
   cookieName: process.env.SESSION_COOKIE_NAME ?? 'aurelis_session',
@@ -140,8 +128,7 @@ export const env = {
   crossSiteCookies: corsOrigins().length > 0,
   email: {
     provider: (process.env.EMAIL_PROVIDER ?? (process.env.EMAIL_API_KEY ? 'resend' : 'console')) as
-      | 'resend'
-      | 'console',
+      'resend' | 'console',
     apiKey: process.env.EMAIL_API_KEY ?? '',
     from: process.env.EMAIL_FROM ?? 'Aurelis Digital <onboarding@resend.dev>',
     adminNotification: process.env.ADMIN_NOTIFICATION_EMAIL ?? '',

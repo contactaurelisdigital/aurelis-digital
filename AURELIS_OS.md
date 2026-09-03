@@ -13,12 +13,12 @@ React SPA (Aurelis OS, new — /admin/*)   ──┼──►  same index.html /
                                             │
                               ┌─────────────┼─────────────┐
                               ▼                            ▼
-                       SQLite (better-sqlite3)     SSE push (server/lib/events.ts)
+                       PostgreSQL (node-postgres)  SSE push (server/lib/events.ts)
 ```
 
 - **Public site** (`src/pages.tsx`, `src/components/*`) is untouched except the contact form, which posts to the real API with real validation, loading, error, and success states.
 - **Aurelis OS frontend** (`src/admin/*`) is a self-contained React app mounted by `AppShell` (in `src/pages.tsx`) whenever the URL is `/admin` or `/admin/*`. It reuses the existing `NavigationProvider`/router (`src/lib/navigation.tsx`) so there's only one client-side router in the app, but renders its own shell (sidebar/topbar) instead of the public `Navbar`/`Footer`.
-- **Backend** (`server/*`) is a small Express app with its own SQLite database, session-cookie auth, and a permission layer that both the API and the client import from a **shared** module (`shared/permissions.ts`, `shared/types.ts`) so the vocabulary of roles/resources/statuses never drifts between frontend and backend.
+- **Backend** (`server/*`) is a small Express app backed by PostgreSQL, with session-cookie auth and a permission layer that both the API and client import from a **shared** module (`shared/permissions.ts`, `shared/types.ts`) so the vocabulary of roles/resources/statuses never drifts between frontend and backend.
 - **Authorization is enforced server-side only.** The client uses `shared/permissions.ts` purely to decide what to render — every API route re-derives the caller's role from their session and independently checks + scopes the query.
 - **Real-time**: every notification-worthy event (new lead, follow-up due, handoff submitted, etc.) is written to the database and, in the same call, pushed live over Server-Sent Events (`GET /api/notifications/stream`) to that user's open tab. A 60-second poll is kept as a fallback for dropped connections or buffering proxies.
 
@@ -59,7 +59,7 @@ server/env.ts               Env loading/validation, bootstrap account configurat
 server/app.ts                Express app wiring (routes, middleware, static SPA serving)
 server/index.ts              Process entry point (migrate, cron sweep, listen)
 server/db/schema.sql         Full relational schema, incl. `payments`
-server/db/index.ts           SQLite connection + schema application
+server/db/index.ts           PostgreSQL pool + schema application
 server/db/migrate.ts         Idempotent migration + reference data + bootstrap accounts (zero business data)
 server/auth/password.ts      scrypt password hashing
 server/auth/session.ts       Session cookie issuing/reading, CSRF cookie
@@ -88,7 +88,7 @@ src/admin/*                  Aurelis OS React app (api client, auth, shell, all 
 - `src/pages.tsx` — `AppShell` now branches on `/admin*` to render `AdminApp` instead of the public Navbar/Footer; `ContactPage` now posts to `/api/contact` with real loading/error/success states and a honeypot field.
 - `package.json` — added backend dependencies, `dev`/`start`/`db:migrate` scripts.
 - `vite.config.ts` — proxies `/api` to the Express server in development.
-- `.gitignore` — ignores the local SQLite data directory.
+- `.gitignore` — ignores local environment files and generated artifacts.
 
 ## Database tables
 
@@ -226,6 +226,6 @@ npm run db:migrate      # applies schema (idempotent) and bootstraps the 5 accou
 npm start                # NODE_ENV=production, serves dist/ + the API on $PORT
 ```
 
-Set every variable in `.env.example` as real environment variables in production (never commit `.env.local`). In production `AUTH_SECRET` is required and validated at boot; `DATABASE_URL` should point at a persistent volume (SQLite is a single file — mount `./data` on durable storage). If `EMAIL_API_KEY`/`ADMIN_NOTIFICATION_EMAIL` are unset, contact-form notifications are logged to the server console instead of sent — leads still persist to the database regardless, since the database is always the source of truth.
+Set every variable in `.env.example` as real environment variables in production (never commit `.env.local`). In production `AUTH_SECRET` is required and validated at boot; `DATABASE_URL` must be a PostgreSQL connection string. For Render Free, use Supabase's Session pooler URL. If `EMAIL_API_KEY`/`ADMIN_NOTIFICATION_EMAIL` are unset, contact-form notifications are logged to the server console instead of sent — leads still persist to the database regardless, since the database is always the source of truth.
 
 Change every bootstrap account's password immediately after first login (`/admin` → account menu, or `POST /api/auth/change-password`).

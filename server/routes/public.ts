@@ -5,7 +5,14 @@ import { db, tx } from '../db';
 import { env } from '../env';
 import { sendEmail } from '../email';
 import { clientIp } from '../auth/session';
-import { createLead, defaultStrategyId, findOrCreateCompany, findOrCreateContact, logActivity, pickSalesOwner } from '../lib/crm';
+import {
+  createLead,
+  defaultStrategyId,
+  findOrCreateCompany,
+  findOrCreateContact,
+  logActivity,
+  pickSalesOwner,
+} from '../lib/crm';
 import { handler, parseBody } from '../lib/http';
 import { notifyRoles, notifyUsers } from '../lib/notifications';
 import { rateLimit } from '../lib/rateLimit';
@@ -53,30 +60,34 @@ publicRouter.post(
 
     // Duplicate guard: identical enquiry from the same address within an hour is
     // acknowledged but not turned into a second lead.
-    const duplicate = db
+    const duplicate = (await db
       .prepare(
         `SELECT id, lead_id FROM contact_submissions
           WHERE fingerprint = ? AND created_at > datetime('now', '-1 hour')
           ORDER BY id DESC LIMIT 1`,
       )
-      .get(fingerprint) as { id: number; lead_id: number | null } | undefined;
+      .get(fingerprint)) as { id: number; lead_id: number | null } | undefined;
 
     if (duplicate) {
-      res.status(202).json({ ok: true, duplicate: true, message: 'We already have this enquiry — our team is on it.' });
+      res.status(202).json({
+        ok: true,
+        duplicate: true,
+        message: 'We already have this enquiry — our team is on it.',
+      });
       return;
     }
 
-    const result = tx(() => {
+    const result = await tx(async () => {
       const companyName = data.company?.trim() || `${data.name.trim()} (Individual)`;
-      const companyId = findOrCreateCompany({ name: companyName });
-      const contactId = findOrCreateContact({
+      const companyId = await findOrCreateCompany({ name: companyName });
+      const contactId = await findOrCreateContact({
         companyId,
         name: data.name,
         email: data.email,
       });
 
-      const assignedTo = pickSalesOwner();
-      const lead = createLead({
+      const assignedTo = await pickSalesOwner();
+      const lead = await createLead({
         companyId,
         contactId,
         source: 'WEBSITE',
@@ -84,28 +95,30 @@ publicRouter.post(
         status: 'NEW',
         priority: 'HIGH',
         assignedTo,
-        strategyId: defaultStrategyId(),
+        strategyId: await defaultStrategyId(),
         notes: data.message.trim(),
       });
 
-      const submissionId = db
-        .prepare(
-          `INSERT INTO contact_submissions (lead_id, name, email, company, project_type, message, ip, user_agent, fingerprint)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          lead.id,
-          data.name.trim(),
-          data.email.trim(),
-          data.company?.trim() || null,
-          projectType,
-          data.message.trim(),
-          ip,
-          req.get('user-agent') ?? null,
-          fingerprint,
-        ).lastInsertRowid;
+      const submissionId = (
+        await db
+          .prepare(
+            `INSERT INTO contact_submissions (lead_id, name, email, company, project_type, message, ip, user_agent, fingerprint)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            lead.id,
+            data.name.trim(),
+            data.email.trim(),
+            data.company?.trim() || null,
+            projectType,
+            data.message.trim(),
+            ip,
+            req.get('user-agent') ?? null,
+            fingerprint,
+          )
+      ).lastInsertRowid;
 
-      logActivity({
+      await logActivity({
         companyId,
         leadId: lead.id,
         type: 'NOTE',
@@ -114,7 +127,7 @@ publicRouter.post(
         visibility: 'SALES',
       });
 
-      notifyRoles(['CEO'], {
+      await notifyRoles(['CEO'], {
         type: 'NEW_LEAD',
         title: 'New website lead',
         message: `${companyName} — ${projectType}`,
@@ -125,7 +138,7 @@ publicRouter.post(
       });
 
       if (assignedTo) {
-        notifyUsers([assignedTo], {
+        await notifyUsers([assignedTo], {
           type: 'LEAD_ASSIGNED',
           title: 'New website lead assigned to you',
           message: `${companyName} — ${projectType}`,
@@ -135,7 +148,7 @@ publicRouter.post(
           dedupeKey: `lead-assigned:${lead.id}`,
         });
       } else {
-        notifyRoles(['SALES'], {
+        await notifyRoles(['SALES'], {
           type: 'NEW_LEAD',
           title: 'New website lead (unassigned)',
           message: `${companyName} — ${projectType}`,
@@ -146,7 +159,7 @@ publicRouter.post(
         });
       }
 
-      recordAudit({
+      await recordAudit({
         action: 'lead.created',
         entityType: 'lead',
         entityId: lead.id,
@@ -188,13 +201,11 @@ publicRouter.post(
         emailError = sent.error;
         console.error('[aurelis-os] contact notification email failed:', emailError);
       }
-      db.prepare(`UPDATE contact_submissions SET email_status = ?, email_error = ? WHERE id = ?`).run(
-        emailStatus,
-        emailError,
-        result.submissionId,
-      );
+      await db
+        .prepare(`UPDATE contact_submissions SET email_status = ?, email_error = ? WHERE id = ?`)
+        .run(emailStatus, emailError, result.submissionId);
     } else {
-      db.prepare(`UPDATE contact_submissions SET email_status = 'SKIPPED' WHERE id = ?`).run(result.submissionId);
+      await db.prepare(`UPDATE contact_submissions SET email_status = 'SKIPPED' WHERE id = ?`).run(result.submissionId);
     }
 
     res.status(201).json({
@@ -208,6 +219,10 @@ publicRouter.post(
 publicRouter.get(
   '/health',
   handler(async (_req, res) => {
-    res.json({ ok: true, service: 'aurelis-os', time: new Date().toISOString() });
+    res.json({
+      ok: true,
+      service: 'aurelis-os',
+      time: new Date().toISOString(),
+    });
   }),
 );
